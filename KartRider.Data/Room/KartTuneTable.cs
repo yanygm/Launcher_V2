@@ -167,19 +167,6 @@ public static class KartTuneTable
         return groups;
     }
 
-    /// <summary>两个数据源都加载完后打一行，不逐组刷屏。</summary>
-    public static void LogSummary()
-    {
-        if (!Loaded)
-        {
-            Log.Warn("[Tune] 改装表为空（没有读到 enchant），改装词条不会生效");
-            return;
-        }
-        int oldCount = GroupLevels.Keys.Count(g => g >= 100 && g <= 199);
-        int newCount = GroupLevels.Keys.Count(g => g >= 500 && g <= 599);
-        Log.Info($"[Tune] 改装表就绪：老 enchant {oldCount} 组 + 12 代车 {newCount} 组，技能映射 {SkillToGroup.Count} 条");
-    }
-
     /// <summary>12 代车：技能 idx + 投入点数 → 该等级的效果。</summary>
     public static bool TryGetEffect(int skillIdx, int grade, out TuneEffect effect)
     {

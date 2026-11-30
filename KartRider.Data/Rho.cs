@@ -553,7 +553,6 @@ namespace KartRider
                                 {
                                     KartTuneTable.LoadEnchant(XDocument.Load(ms));
                                 }
-                                KartTuneTable.LogSummary();
                             }
                             if (fullName == "item/slot/transformByKart.xml")
                             {

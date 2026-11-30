@@ -316,7 +316,7 @@ public static class ClientItemRules
         ["goldShield"] = 36, ["bigBanana"] = 85, ["candyRocket"] = 102,
         ["dinoEggRocket"] = 107, ["foxTailRocket"] = 126, ["eggMine"] = 83,
         ["goldEggMine"] = 82, ["infectedWaterFly"] = 119, ["waterbombFly"] = 120,
-        ["infectedBomb"] = 28, ["darkCloud"] = 115, ["snowman"] = 112,
+        ["infectedBomb"] = 27, ["darkCloud"] = 115, ["snowman"] = 112,
         ["snowBomb"] = 34, ["protectShield"] = 81, ["superShield"] = 18,
         ["tigerGhost"] = 101, ["rainbowCloud"] = 114, ["rainbowCloud2"] = 114,
         ["snowWaterFly"] = 118, ["blockRocket"] = 117, ["duckMine"] = 45,
