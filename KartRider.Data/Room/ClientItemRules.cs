@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
@@ -310,7 +310,7 @@ public static class ClientItemRules
         ["waterBomb"] = 9, ["waterFly"] = 4, ["thunderbolt"] = 111, ["booster"] = 6,
         ["magnet"] = 5, ["scanning"] = 109, ["slotLock"] = 110, ["angel"] = 11,
         ["timeBomb"] = 13, ["siren"] = 24, ["goldRocket"] = 32, ["tigerRocket"] = 99,
-        ["waterMine"] = 37, ["mine"] = 37, ["cokeBomb"] = 30, ["timeCokeBomb"] = 30,
+        ["waterMine"] = 37, ["mine"] = 17, ["cokeBomb"] = 30, ["timeCokeBomb"] = 30,
         ["areaUfo"] = 26,
         ["animalBooster"] = 31, ["oil"] = 46, ["superMagnet"] = 103, ["lockdownRocket"] = 104,
         ["goldShield"] = 36, ["bigBanana"] = 85, ["candyRocket"] = 102,
@@ -318,16 +318,16 @@ public static class ClientItemRules
         ["goldEggMine"] = 82, ["infectedWaterFly"] = 119, ["waterbombFly"] = 120,
         ["infectedBomb"] = 27, ["darkCloud"] = 115, ["snowman"] = 112,
         ["snowBomb"] = 34, ["protectShield"] = 81, ["superShield"] = 18,
-        ["tigerGhost"] = 101, ["rainbowCloud"] = 114, ["rainbowCloud2"] = 114,
+        ["tigerGhost"] = 101, ["rainbowCloud"] = 114, ["rainbowCloud2"] = 116,
         ["snowWaterFly"] = 118, ["blockRocket"] = 117, ["duckMine"] = 45,
         ["forceZone"] = 25,
         ["pumpkinBomb"] = 44, ["darkCloud2"] = 115, ["timeInfectedBomb"] = 28,
         ["timeSnowBomb"] = 35, ["honeyBee"] = 132, ["talisman"] = 137,
-        ["dinoClawRocket"] = 108, ["lionMaskRocket"] = 134, ["springMine"] = 25,
-        ["newDevil"] = 2, ["pantherRocket"] = 99,
+        ["dinoClawRocket"] = 108, ["lionMaskRocket"] = 134, ["springMine"] = 129,
+        ["newDevil"] = 38, ["pantherRocket"] = 99,
         ["cokeRocket"] = 30, ["cokeRocketWorldCup"] = 30, ["prisonBomb"] = 47,
         ["goldRocketForBoss"] = 32, ["deliveryRocket"] = 131, ["abyssBarricade"] = 135,
-        ["cogWheelMine"] = 130, ["rollingBomb"] = 9, ["rollingInfectedBomb"] = 27
+        ["cogWheelMine"] = 130, ["rollingBomb"] = 19, ["rollingInfectedBomb"] = 27
     };
 
     /// <summary>客户端表里存在、但实际没有对应道具的名字（不参与统计“跳过”）。</summary>

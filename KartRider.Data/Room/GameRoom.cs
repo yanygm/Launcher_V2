@@ -20,6 +20,8 @@ public class GameRoom
     /// <summary>AI 房在建房时已固定地图（官服行为）：开局不再随机，直接用 trackTemp。</summary>
     public bool AiFixedTrack { get; set; } = false;
     public uint StartTicks { get; set; } = 0;
+    /// <summary>防连吃：同一排道具箱最多吃 2 个（按拾取坐标判定同排，换排清零）。</summary>
+    internal BoxRowGuard BoxRow { get; } = new();
     public uint EndTicks { get; set; } = 0;
     public byte SpeedType { get; set; } = 0;
     public byte GameType { get; set; } = 0;

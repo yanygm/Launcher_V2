@@ -47,6 +47,18 @@ public class SlotData
                 uint id2 = iPacket.ReadUInt();
                 uint ticks = iPacket.ReadUInt();
 
+                // 防连吃：同一排道具箱最多吃 2 个（换排自动清零）。
+                // 箱号 = segment 第 2~3 字节（小端），排 = 以 25 单位半径聚类的拾取坐标。
+                if (type == 1 && segment[4] == 0xF0 && room.StartTicks != 0)
+                {
+                    int boxId = segment[1] | (segment[2] << 8);
+                    if (!room.BoxRow.Allow(room.StartTicks, id, boxId, x, y, z))
+                    {
+                        Log.Debug($"[BoxRow] 丢弃 {Parent.Client.Nickname} 的连吃请求：箱 {boxId} @({x:F1},{y:F1},{z:F1})");
+                        return;
+                    }
+                }
+
                 // 按名次档位（人数+名次表）加权抽道具；已达稀有上限时排除天使/锁/闪电
                 // 人数含 AI（带 AI 时按真实名次档位发道具）
                 int playerCount = room.GetCount();
