@@ -40,6 +40,11 @@ namespace KartRider.Packet
             }
             var Id = iPacket.ReadInt();
             var Time = iPacket.ReadUInt();
+            if (GameModes.IsChallenger(room.GameType))
+            {
+                RecordCampaignFinish(room, Id, Time, ai: true);
+                return true;
+            }
             using (OutPacket oPacket = new OutPacket("GameRaceTimePacket"))
             {
                 oPacket.WriteInt(Id);

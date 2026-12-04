@@ -773,6 +773,40 @@ public static class MultyPlayer
         onceTimer.Start();
     }
 
+    internal static void RecordCampaignFinish(GameRoom room, int id, uint time, bool ai = false)
+    {
+        lock (room.Sync)
+        {
+            if (room.StartTicks == 0 || room.SettleTriggered || time == 0 || time == uint.MaxValue)
+            {
+                return;
+            }
+            if (ai && (id < 4 || id >= 4 + Math.Min(room.StartedPlayerCount, 4)))
+            {
+                return;
+            }
+            if (!room.TimeData.TryAdd(id, time))
+            {
+                return;
+            }
+            using (OutPacket outPacket = new OutPacket("GameRaceTimePacket"))
+            {
+                outPacket.WriteInt(id);
+                outPacket.WriteUInt(time);
+                BroadCast(room.RoomId, outPacket);
+            }
+            Log.Debug($"[挑战赛] 房间 {room.RoomId} 冲线 ID={id} AI={ai} Time={time}");
+            if (room.EndTicks == 0)
+            {
+                room.SnapshotMembers = DeepCopyMembers(room._IDs);
+                room.EndTicks = ConvertTick() + 10000;
+                // AI 先冲线也必须走挑战赛的完整 state=3，不能发普通赛的短包。
+                SendControlEcho(room, 3, room.EndTicks);
+                Set_settleTrigger(room);
+            }
+        }
+    }
+
     /// <summary>
     /// 结算一个房间：先发 GameNextStage + GameResult，最后才发 GameControl(state=4)。
     /// 抓包（夺旗赛/死斗/挑战者）都是这个顺序；反过来先发 state=4 时，客户端会用默认值
@@ -800,45 +834,26 @@ public static class MultyPlayer
         var timeData = new Dictionary<int, uint>(room.TimeData);
         room.SnapshotMembers = null; // 用后清除
 
-        uint settleTick = room.EndTicks + 6000;
+        int startedPlayerCount = room.StartedPlayerCount;
+        uint settleTick = room.EndTicks + (GameModes.IsChallenger(room.GameType) ? 3000u : 6000u);
         int retryRoomId = room.RoomId;
         byte retryMode = room.ModeByte;
 
         InitRoom(room);
 
-        // 挑战赛（模式 17）三局制：一局打完不发 state=4 的「回房间」，而是发本局结算，
-        // 然后等客户端自己申请下一局。
-        //
-        // 总开关 GameModes.CampaignSeriesEnabled（改 false 即退回「单局 + 正常结算」）。
-        // 官服 pcapng 三盘实测：**服务端动作三盘完全一样**（NextStage → Result → state=4 回声），
-        // 客户端靠结算包尾段的第 2、3 字节判断还有没有下一盘：
-        //   第 1 盘 01 00 01 … / 第 2 盘 01 00 02 … / 第 3 盘 01 01 03 …
-        //                                              ^^ 最后一局标记
-        // 看到「最后一局」它就不再申请下一盘，而是 +21.5 秒发 GrFirstRequestPacket 回房间
-        // （官服第 3 盘 GrFinalRequest 之后服务端一个包都没发）。
+        // 官服赢局与败局的发包顺序相同：NextStage → Result → 完整 state=4。
+        // 是否续局由结算决定：赢且未到第三局才等客户端申请下一局。
         if (GameModes.CampaignSeriesEnabled && GameModes.IsChallenger(room.GameType))
         {
-            // ⚠ 局数必须在**生成结算包之前**就是本局真实值。
-            // 老代码把「三局打完」写在挑战赛分支之后，先把 CampaignRound 复位成 1 再调
-            // GameResultPacket，尾段就变成「第 1 局、非最后局」→ 客户端申请第 4 局；
-            // 而第 4 局开局因 CampaignPending 已清不算续局，又把局数重置回 1 —— 于是无限循环。
-            bool finalRound = room.CampaignRound >= GameModes.CampaignMaxRounds;
             int thisRound = room.CampaignRound;
-
-            // 顺序照抄官服抓包（251.903 NextStage → 251.965 Result → 251.965 state=4）：
-            // 先发结算（内含 NextStage），再给每个客户端发那份 **84 字节的 state=4 回声**
-            // （官服 state=3/4 是自建固定负载，逐字节只差 state 与 tick，见全解析报告 6.2）。
-            GameResultPacket(room, menbers, timeData);
+            var campaign = GameResultPacket(room, menbers, timeData, startedPlayerCount);
             SendControlEcho(room, 4, settleTick);
 
-            if (finalRound)
+            if (campaign.Final)
             {
-                // 三局打完：尾段已带「最后一局」标记，客户端会自己走回房间流程，
-                // 这里**不再发任何后续包**（官服也没有），只把局数归位，下次开局重新从第 1 局算。
                 room.CampaignRound = 1;
                 room.CampaignPending = false;
-                Log.Info($"[挑战赛] 房间 {room.RoomId} 第 {thisRound} 局（最后一局）结算已发，"
-                         + "尾段标「最后一局」，等客户端自己回房间");
+                Log.Info($"[挑战赛] 房间 {room.RoomId} 第 {thisRound} 局{(campaign.Won ? "通关" : "失败")}，结算已发，等客户端回房间");
                 return;
             }
 
@@ -864,7 +879,7 @@ public static class MultyPlayer
             {
                 BroadcastFlagScore(room);
             }
-            GameResultPacket(room, menbers, timeData);
+            GameResultPacket(room, menbers, timeData, startedPlayerCount);
         }
 
         using (OutPacket outPacket = new OutPacket("GameControlPacket"))
@@ -876,7 +891,7 @@ public static class MultyPlayer
 
         if (!scoreMode)
         {
-            GameResultPacket(room, menbers, timeData);
+            GameResultPacket(room, menbers, timeData, startedPlayerCount);
         }
         else if (teamFlag)
         {
@@ -2555,7 +2570,8 @@ public static class MultyPlayer
         return ranking;
     }
 
-    static void GameResultPacket(GameRoom room, RoomMember[] members, Dictionary<int, uint> timeData)
+    static CampaignRoundResult GameResultPacket(GameRoom room, RoomMember[] members, Dictionary<int, uint> timeData,
+        int startedPlayerCount)
     {
         int playerCount = 0;
         int aiCount = 0;
@@ -2577,6 +2593,20 @@ public static class MultyPlayer
                     timeData[a1.ID] = uint.MaxValue;
                 }
             }
+        }
+
+        bool challenger = GameModes.IsChallenger(room.GameType);
+        // 挑战赛 AI 不在 _IDs 里；它们从 4 号开始，数量由开局时的真人数决定。
+        // 结算只取本局参赛 ID，避免把其它上报混进排名。
+        int campaignPlayerCount = startedPlayerCount > 0 ? startedPlayerCount : playerCount;
+        int campaignAi = challenger && aiCount == 0 ? Math.Min(campaignPlayerCount, 4) : 0;
+        CampaignRoundResult campaign = null;
+        if (challenger)
+        {
+            var playerIds = members.OfType<Player>().Select(p => p.ID);
+            var aiIds = members.OfType<Ai>().Select(a => a.ID).Concat(Enumerable.Range(4, campaignAi));
+            campaign = CampaignRoundResult.Build(playerIds, aiIds, timeData, room.CampaignRound, campaignPlayerCount);
+            timeData = campaign.Times;
         }
 
         bool scoreMode = GameModes.IsScoreMode(room.GameType);
@@ -2601,22 +2631,22 @@ public static class MultyPlayer
         // 否则一直持旗到终场（或中途直接结束）的人拿到 0，结算「占领时间」就是空。
         room.FlushFlagHoldTime();
 
-        Dictionary<int, int> ranking = scoreMode
+        Dictionary<int, int> ranking = campaign?.Ranking ?? (scoreMode
             ? BuildModeRanking(room, members)
-            : GetAllRanks(timeData);
+            : GetAllRanks(timeData));
         room.Ranking.Clear();
         foreach (var pair in ranking)
         {
             room.Ranking[pair.Key] = pair.Value;
         }
 
-        var firstId = ranking.First(kv => kv.Value == 0).Key;
+        int firstId = ranking.Count == 0 ? -1 : ranking.First(kv => kv.Value == 0).Key;
         byte firstTeam = 0;
-        if (members[firstId] is Player p2)
+        if (firstId >= 0 && firstId < members.Length && members[firstId] is Player p2)
         {
             firstTeam = p2.Team;
         }
-        else if (members[firstId] is Ai a2)
+        else if (firstId >= 0 && firstId < members.Length && members[firstId] is Ai a2)
         {
             firstTeam = a2.Team;
         }
@@ -2695,9 +2725,9 @@ public static class MultyPlayer
             byte winner = WinnerTeam(room);
             winnerTeam = winner != 0 ? winner : firstTeam;
         }
-        else if (GameModes.IsChallenger(room.GameType))
+        else if (challenger)
         {
-            winnerTeam = firstTeam;
+            winnerTeam = campaign.WinnerTeam;
         }
         else
         {
@@ -2735,7 +2765,6 @@ public static class MultyPlayer
                     // 挑战赛与个人混战：结算界面的车不走这个字段（官服 8 条全是 0xFFFF）
                     // 夺旗赛（个人/组队）：人是「步行」状态、没有车，官服这里恒写 0xFFFF；
                     // 写 0 时客户端按 kart id 0 去取模型，取不到 → 结算界面连角色模型都不显示。
-                    bool challenger = GameModes.IsChallenger(room.GameType);
                     ushort resultKartId = (challenger || GameModes.IsCrossover(room.GameType)
                         || GameModes.IsFlagMode(room.GameType))
                         ? (ushort)0xFFFF : p4Config.RiderItem.Set_Kart;
@@ -2795,7 +2824,7 @@ public static class MultyPlayer
                     // 计分模式（夺旗/组队死斗）的 TP 列写个人积分；个人夺旗没有阵营，team 写 0。
                     // 计分模式（夺旗/组队死斗）的 TP 列写个人积分；个人夺旗没有阵营，team 写 0。
                     // 组队夺旗的 ModeScore = 该玩家本局夺旗次数（GameFlagRequestAddScorePacket 每次 +1），照常显示。
-                    if (room.IsTeamMode || scoreMode || GameModes.IsChallenger(room.GameType))
+                    if (room.IsTeamMode || scoreMode || challenger)
                     {
                         outPacket.WriteInt(scoreMode ? room.ModeScore(p4.ID) : playerPoint);
                         outPacket.WriteByte(p4.Team); // Team
@@ -2838,15 +2867,6 @@ public static class MultyPlayer
                 }
             }
 
-            // 挑战赛（模式 17）：对面 AI 由客户端渲染，服务端没有 Ai 对象，但**结算包必须补上它们**。
-            // 实测账（官服那局是 **3 真人 + 3 AI**，773 字节）：
-            //   我方固定开销 56B + 3×217B(真人) = 707B，773 - 707 = **66 = 3 × 22B**
-            //   —— 正好是本包 AI 段的条目大小，说明官服就是「真人全写 + 每只 AI 一条」。
-            // 少写这些条目，客户端结算界面按 AI 数量去取就会越界闪退。
-            int campaignAi = (GameModes.IsChallenger(room.GameType) && aiCount == 0)
-                ? Math.Min(room.GetPlayerCount(), 4)
-                : 0;
-
             outPacket.WriteInt(aiCount + campaignAi); // AI count
             foreach (RoomMember member in members)
             {
@@ -2857,13 +2877,18 @@ public static class MultyPlayer
                     outPacket.WriteByte();
 
                     // 获取 kart 属性值
-                    outPacket.WriteShort(a4.Kart);
+                    outPacket.WriteShort(challenger ? (short)0 : a4.Kart);
                     int AiRanking = ranking[a4.ID];
                     int AiPoint = timeData[a4.ID] == uint.MaxValue ? 0 : RankPoint(room, AiRanking);
                     Log.Debug($"AI {a4.ID} 排名 {AiRanking} 得分 {AiPoint}");
                     outPacket.WriteInt(AiRanking);
                     outPacket.WriteShort(0);
-                    if (room.IsTeamMode || scoreMode || GameModes.IsChallenger(room.GameType))
+                    if (challenger)
+                    {
+                        outPacket.WriteByte(0);
+                        outPacket.WriteInt(0);
+                    }
+                    else if (room.IsTeamMode || scoreMode)
                     {
                         outPacket.WriteByte(a4.Team); // Team
                         outPacket.WriteInt(scoreMode ? room.ModeScore(a4.ID) : AiPoint);
@@ -2876,36 +2901,25 @@ public static class MultyPlayer
                 }
             }
 
-            // 挑战赛补的 AI 条目：ID 用对面格子号（4~7），名次排在真人后面，成绩记「未完赛」。
-            // 字段值照抄官服 1 人房→4 人房都用过的那套（抓包 1486：id=4..7、time=FFFFFFFF、
-            // kart=0、rank=真人条数+i、team=**0**、得分 0）。team 以前写 1，与官服不一致。
+            // 官服 AI 条目保留真实用时和综合名次，但车、队伍及得分字段仍为 0。
             for (int i = 0; i < campaignAi; i++)
             {
                 int aiId = 4 + i;
                 outPacket.WriteInt(aiId);
-                outPacket.WriteUInt(uint.MaxValue);   // 没有完赛时间
+                outPacket.WriteUInt(timeData[aiId]);
                 outPacket.WriteByte();
                 outPacket.WriteShort(0);              // 车：官服这里也写 0（AI 车由客户端按 aiCampaign 渲染）
-                outPacket.WriteInt(playerCount + i);  // 名次：排在所有真人之后
+                outPacket.WriteInt(ranking[aiId]);
                 outPacket.WriteShort(0);
                 outPacket.WriteByte(0);               // 队伍：官服写 0
                 outPacket.WriteInt(0);                // 得分
             }
             Log.Info($"红队得分 {redTeam} 蓝队得分 {blueTeam}");
-            // 尾段 43 字节：官服 pcapng 三盘实测，**只有前 3 个字节有意义，且逐盘不同**：
-            //   第 1 盘 01 00 01 20 00 3F 00 29 00 7D 00 ... 55 00 73 00 FF FF FF FF 00 00 00 00 00
-            //   第 2 盘 01 00 02 20 00 3F 00 29 00 7D 00 ... 04 00 00 00 FF FF FF FF 00 00 00 00 00
-            //   第 3 盘 01 01 03 00 00 00 00 04 00 00 00 ... 04 00 00 00 FF FF FF FF 00 00 00 00 00
-            // → [0] 恒 1、[1] = 最后一局标记（第 3 盘才变 1）、[2] = 当前局数。
-            // 其余字节三盘互不相同（第 1 盘还能读出 UTF-16 的 "Us"），是服务端未初始化内存的残留，不能照抄。
-            // 我们原来整段写 0，等于告诉客户端「现在是第 0 局」，怀疑就是它建不出结算画面、
-            // 静默 7~10 秒后自己关连接的原因（见 长期记忆 8.40）。
-            if (GameModes.IsChallenger(room.GameType))
+            if (challenger)
             {
-                int round = Math.Max(1, Math.Min(room.CampaignRound, GameModes.CampaignMaxRounds));
-                outPacket.WriteByte(1);
-                outPacket.WriteByte((byte)(round >= GameModes.CampaignMaxRounds ? 1 : 0));
-                outPacket.WriteByte((byte)round);
+                outPacket.WriteByte(campaign.TailFlag);
+                outPacket.WriteByte(campaign.Final ? (byte)1 : (byte)0);
+                outPacket.WriteByte(campaign.TailRound);
                 outPacket.WriteBytes(new byte[31]);
             }
             else
@@ -2915,7 +2929,7 @@ public static class MultyPlayer
             outPacket.WriteHexString("FF FF FF FF 00 00 00 00 00");
             BroadCast(room.RoomId, outPacket);
         }
-
+        return campaign;
     }
 
     internal static RoomMember[] DeepCopyMembers(RoomMember[] source)

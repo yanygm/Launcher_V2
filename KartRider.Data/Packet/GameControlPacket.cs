@@ -62,6 +62,14 @@ namespace KartRider.Packet
                 // 旧实现直接 ReadUInt() 会读到 time<<8，结算显示的用时/名次全部偏移。
                 var time = ReadFinishTime(iPacket);
                 var player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+                if (GameModes.IsChallenger(room.GameType))
+                {
+                    if (player != null)
+                    {
+                        MultyPlayer.RecordCampaignFinish(room, player.ID, time);
+                    }
+                    return true;
+                }
                 if (player != null)
                 {
                     using (OutPacket oPacket = new OutPacket("GameRaceTimePacket"))
@@ -83,22 +91,11 @@ namespace KartRider.Packet
                     }
                     room.SnapshotMembers = DeepCopyMembers(room._IDs); // 结束瞬间拍快照
                     room.EndTicks = ConvertTick() + 10000;
-                    if (GameModes.IsChallenger(room.GameType))
+                    using (OutPacket oPacket = new OutPacket("GameControlPacket"))
                     {
-                        // 挑战赛：官服这个包是「每人一份的 84 字节负载」（抓包 241.945，84B），
-                        // 不是 8 字节的最小包；用该客户端自己 state=0 的模板回声，只改 state 和 tick。
-                        // 注意：**不能排除刚冲线的人** —— 官服那局只有 1 名真人，state=3 照样发给了他；
-                        // 11-17 00:55 那次就是因为排除了冲线者，回声发给了 0 人，客户端没收到结束信号。
-                        MultyPlayer.SendControlEcho(room, 3, room.EndTicks);
-                    }
-                    else
-                    {
-                        using (OutPacket oPacket = new OutPacket("GameControlPacket"))
-                        {
-                            oPacket.WriteInt(3);
-                            oPacket.WriteUInt(room.EndTicks);
-                            BroadCast(roomId, oPacket, Parent.Client.Nickname);
-                        }
+                        oPacket.WriteInt(3);
+                        oPacket.WriteUInt(room.EndTicks);
+                        BroadCast(roomId, oPacket, Parent.Client.Nickname);
                     }
                     Set_settleTrigger(room);
                 }
