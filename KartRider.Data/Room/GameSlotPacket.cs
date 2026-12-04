@@ -87,9 +87,27 @@ public class SlotData
                     Log.Debug($"[ItemRule] {Parent.Client.Nickname} 更换道具：原 {excludeSkill} → 新 {rolled}");
                 }
 
+                // ⓪ 反方向地图道具替换：大魔王(2) → R博士(23)。
+                //    依据客户端 item/slot/transform@zz.xml 的 isReverse='true' 规则（100%）。
+                //    只是一个“中间层”：换成 R博士之后，后面的 ①改装 / ②transformByKart / ③车词条
+                //    看到的都是 23，而 23 不是任何规则的源道具，所以自然不会再被转换。
+                //    （② 也因此必须用 skill 而不是 rolled 查表，见下。）
+                if (type == 1 || type == 2)
+                {
+                    short reversed = ItemRule.ReverseConvert(rolled, RandomTrack.IsReverseTrack(room.trackTemp));
+                    if (reversed != rolled)
+                    {
+                        Log.Info($"[Transform] 反向图 {Parent.Client.Nickname}：{rolled} → {reversed}");
+                        skill = reversed;
+                    }
+                }
+
                 // ① 12 代车改装（kart12 tuning）的「获得即转换」：如 加速器→警灯、香蕉→水地雷。
                 //    按“刚获得的那件道具”判定，并且**排在最前面**：
                 //    改装对“所有获得途径”生效，不能等 kart 词条把源道具改掉之后再查（否则源就没了）。
+                //    注：改装表里 devil/newDevil 只有 EnchanterShield（防御），没有 Gain 规则，
+                //        所以反向图换成 23 之后这里用 rolled 也命中不了；将来若加了「获得大魔王→X」的
+                //        Gain 词条，要像 ② 一样改成用 skill 查。
                 if (type == 1 || type == 2)
                 {
                     var rider = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.RiderItem;
@@ -101,16 +119,18 @@ public class SlotData
                     }
                 }
 
-                // ② kart 自己的转换表（transformByKart）：只认 type==1，且用“抽签原值”查表。
-                //    改装已经命中时不再覆盖，改装（玩家的选择）优先。
+                // ② kart 自己的转换表（transformByKart）：只认 type==1。
+                //    用 skill 查表（不是抽签原值 rolled）：这张表是“获得某道具时变成什么”，
+                //    而 ⓪ 已经把“获得的道具”改写过了——用 rolled 会让车 1511「僵尸阿哥 V1」
+                //    的 大魔王→恶魔阿哥 把反向图的 R博士 顶回恶魔阿哥。改装命中时仍然不覆盖（改装优先）。
                 if (type == 1 && !tuneConverted)
                 {
                     int itemKart = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.RiderItem?.Set_Kart ?? 0;
                     if (itemKart != 0
-                        && ClientItemRules.TryGetTransform(itemKart, rolled, out ClientItemRules.Rule transformRule, out int transformProb)
+                        && ClientItemRules.TryGetTransform(itemKart, skill, out ClientItemRules.Rule transformRule, out int transformProb)
                         && Random.Shared.Next(100) < transformProb)
                     {
-                        Log.Debug($"[Transform] {Parent.Client.Nickname} 车 {itemKart}：{rolled} → {transformRule.To}（{transformProb}%）");
+                        Log.Debug($"[Transform] {Parent.Client.Nickname} 车 {itemKart}：{skill} → {transformRule.To}（{transformProb}%）");
                         skill = transformRule.To;
                     }
                 }
@@ -300,6 +320,27 @@ public class SlotData
 
                     Log.Debug($"GameSlotPacket, Mapping. Skill = {skill}");
                 }
+                using (OutPacket oPacket = new OutPacket())
+                {
+                    oPacket.WriteBytes(iPacket.ToArray());
+                    MultyPlayer.BroadCast(roomId, oPacket, Parent.Client.Nickname);
+                }
+                return;
+            }
+            else if (type == 16) // AI 使用道具（客户端代驱动挑战赛 AI 时上报，官服协议里没有这一档）
+            {
+                // 字段布局与 type=10 完全一致：[1B uni][1B success][1B unk][2B skill][…坐标…]，
+                // 只是长度略长（尾部多 3 字节），所以直接原样转发，不做道具/词条处理
+                // （AI 没有玩家的车词条，套用 Parent 的词条是错的）。
+                //
+                // 官服挑战赛的 AI 是服务端实体，AI 用道具时服务端直接广播 type=10，所以官服抓包里没有 16；
+                // 私服 AI 由客户端渲染，AI 用道具/必杀技时由那台客户端上报 type=16。
+                // 以前这里落到没有 else 的链尾被静默丢弃 → 另一台客户端看不到 AI 的攻击/必杀技。
+                byte uni = iPacket.ReadByte();
+                byte success = iPacket.ReadByte();
+                byte unk = iPacket.ReadByte();
+                short skill = iPacket.ReadShort();
+                Log.Debug($"[Slot16] {Parent.Client.Nickname} 代 AI 上报使用道具 skill={skill} success={success}");
                 using (OutPacket oPacket = new OutPacket())
                 {
                     oPacket.WriteBytes(iPacket.ToArray());

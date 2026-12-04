@@ -37,6 +37,12 @@ public static class ItemRule
     public const short Thunderbolt = 111;
     public const short Booster = 6;
 
+    /// <summary>大魔王。</summary>
+    public const short Devil = 2;
+
+    /// <summary>R博士：反方向地图里替代大魔王。</summary>
+    public const short DrMad = 23;
+
     /// <summary>三种稀有道具每局每人的上限。</summary>
     public const int RareCapPerGame = 2;
 
@@ -414,6 +420,22 @@ public static class ItemRule
     public static bool IsRare(short itemId)
     {
         return itemId == Angel || itemId == SlotLock || itemId == Thunderbolt;
+    }
+
+    /// <summary>
+    /// 反方向地图的道具替换：大魔王(2) → R博士(23)。
+    ///
+    /// 依据客户端 `item/slot/transform@zz.xml`：
+    ///   `&lt;item name='devil' srcIdx='2' isReverse='true' level='0' destIdx='23' probability='100'/&gt;`
+    /// 反方向图里左右键本身已被镜像，大魔王（颠倒左右）等于被抵消，所以官方换成 R博士（前后左右全颠倒）。
+    ///
+    /// 恶魔阿哥(38) 在常规对局里唯一的来源是车 1511「僵尸阿哥 V1」的 devil→newDevil，
+    /// 反向图里只要先把 2 换成 23，这条车辆规则就再也不会触发，因此不需要给 38 单独写规则
+    /// （官服实测：反向图里大魔王系列一律变成 R博士）。
+    /// </summary>
+    public static short ReverseConvert(short item, bool isReverse)
+    {
+        return isReverse && item == Devil ? DrMad : item;
     }
 
     /// <summary>

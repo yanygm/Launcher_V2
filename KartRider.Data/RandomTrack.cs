@@ -85,6 +85,18 @@ namespace KartRider
             }
         }
 
+        /// <summary>
+        /// 这张图是不是反方向图（ID 以 `_rvs` 结尾）。
+        /// 反向图由客户端 trackLocale 的 `track_rvs` 节点派生：ID = `{refId}_rvs`，名字带 `[反]` 前缀。
+        /// 道具侧唯一用途：反向图里大魔王(2) 要换成 R博士(23)（见 `ItemRule.ReverseConvert`）。
+        /// </summary>
+        public static bool IsReverseTrack(uint trackHash)
+        {
+            return TrackList.TryGetValue(trackHash, out Track t)
+                && !string.IsNullOrEmpty(t.ID)
+                && t.ID.EndsWith("_rvs", StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>这张图在客户端里有没有资源（含反向/疯狂变体）。</summary>
         public static bool HasClientResources(string id)
         {
