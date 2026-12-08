@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
@@ -42,6 +43,121 @@ namespace KartRider
         public static XmlNodeList QuestParams;
         public static XElement questInfo;
         public static Dictionary<byte, Channel> Channels = new Dictionary<byte, Channel>();
+
+        /// <summary>
+        /// 官服 ChRequestChStaticReplyPacket 抓包里有、但 channel.xml 有效节点里没有的频道。
+        /// 名称与顺序来自官服抓包（80 个频道 vs channel.xml 24 个有效节点）；
+        /// gameType/createSpeed 取自官服 channel.xml 注释块中的历史频道定义（44 个），
+        /// 其余 13 个由 grandprixSeason.xml / TierMatching.xml / gameConfig.xml 及模式枚举补全。
+        /// </summary>
+        public struct ExtraChannel
+        {
+            public string Name;
+            public byte GameType;
+            public byte CreateSpeed;
+
+            public ExtraChannel(string name, byte gameType, byte createSpeed)
+            {
+                Name = name;
+                GameType = gameType;
+                CreateSpeed = createSpeed;
+            }
+        }
+
+        public static readonly ExtraChannel[] ExtraChannels = new ExtraChannel[]
+        {
+            new ExtraChannel("club", 1, 7),
+        };
+
+        /// <summary>
+        /// 读取 channel.xml 中的全部 Channel 定义，包括 <!-- --> 注释里的历史频道，
+        /// 且完全忽略 openPeriod（不按开放时间筛选）。
+        /// 按文件出现顺序编号，同名只取第一次出现的定义；
+        /// 注释里的 ch* 占位项没有 gameType/createSpeed，跳过。
+        /// </summary>
+        public static void LoadChannelsFromXml(byte[] data)
+        {
+            string text = DecodeXmlText(StripXmlBom(data));
+            if (string.IsNullOrEmpty(text))
+            {
+                Log.Debug("[Channel] channel.xml 解码失败，未加载任何频道");
+                return;
+            }
+
+            Channels.Clear();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int index = 1;
+            foreach (Match match in Regex.Matches(text, @"<Channel\b[^>]*>", RegexOptions.IgnoreCase))
+            {
+                Match nameMatch = Regex.Match(match.Value, @"\bname\s*=\s*(['""])(?<v>[^'""]*)\1", RegexOptions.IgnoreCase);
+                if (!nameMatch.Success) continue;
+                string name = nameMatch.Groups["v"].Value.Trim();
+                if (name.Length == 0 || !seen.Add(name)) continue;
+
+                Match gameTypeMatch = Regex.Match(match.Value, @"\bgameType\s*=\s*(['""])(?<v>[^'""]*)\1", RegexOptions.IgnoreCase);
+                Match createSpeedMatch = Regex.Match(match.Value, @"\bcreateSpeed\s*=\s*(['""])(?<v>[^'""]*)\1", RegexOptions.IgnoreCase);
+                string gameTypeText = gameTypeMatch.Success ? gameTypeMatch.Groups["v"].Value : "";
+                string createSpeedText = createSpeedMatch.Success ? createSpeedMatch.Groups["v"].Value : "";
+                if (!byte.TryParse(gameTypeText, out byte gameType) || !byte.TryParse(createSpeedText, out byte createSpeed))
+                {
+                    Log.Debug($"[Channel] {name} 缺少 gameType/createSpeed，跳过");
+                    continue;
+                }
+
+                Channels[(byte)index] = new Channel
+                {
+                    Name = name,
+                    CreateSpeed = createSpeed,
+                    GameType = DuoTeamMode.ToBaseGameType(gameType),
+                    WireGameType = gameType,
+                    DuoTeam = DuoTeamMode.IsDuoGameType(gameType),
+                };
+                if (index < byte.MaxValue) index++;
+            }
+            Log.Info($"[Channel] channel.xml 全量加载（含注释、忽略 openPeriod）：{Channels.Count} 个");
+            EnsureExtraChannels();
+        }
+
+        /// <summary>
+        /// Rho.cs 读完 channel.xml 后调用：把抓包里有、xml 里没有的频道补齐。
+        /// 按名称去重（同名跳过），新频道追加到 Channels 末尾，不打乱已有序号。
+        /// </summary>
+        public static void EnsureExtraChannels()
+        {
+            byte next = 1;
+            foreach (var kv in Channels)
+            {
+                if (kv.Key >= next)
+                {
+                    next = (byte)(kv.Key + 1);
+                }
+            }
+            foreach (var extra in ExtraChannels)
+            {
+                bool exists = false;
+                foreach (var kv in Channels)
+                {
+                    if (kv.Value.Name == extra.Name)
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (exists)
+                {
+                    continue;
+                }
+                Channels[next++] = new Channel
+                {
+                    Name = extra.Name,
+                    CreateSpeed = extra.CreateSpeed,
+                    GameType = DuoTeamMode.ToBaseGameType(extra.GameType),
+                    WireGameType = extra.GameType,
+                    DuoTeam = DuoTeamMode.IsDuoGameType(extra.GameType),
+                };
+            }
+            Log.Info($"[Channel] 补齐后共 {Channels.Count} 个频道（xml + 抓包补充）");
+        }
 
         /// <summary>去掉重复的 XML BOM（FF FE FF FE），避免 XDocument.Load 抛异常。</summary>
         public static byte[] StripXmlBom(byte[] data)

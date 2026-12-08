@@ -856,53 +856,8 @@ namespace KartRider
                             if (fullName == $"zeta_/{regionCode}/content/channel.xml")
                             {
                                 Log.Debug(fullName);
-                                DateTime now = DateTime.Now;
-                                byte[] data = packFileInfo.GetData();
-                                byte i = 1;
-                                using (MemoryStream stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data)))
-                                {
-                                    XDocument doc = XDocument.Load(stream);
-                                    // 遍历所有Channel节点
-                                    foreach (var channel in doc.Descendants("Channel"))
-                                    {
-                                        XAttribute openPeriodAttr = channel.Attribute("openPeriod");
-                                        // gameType 68 是双人组队模式（官方抓包值，兼容早期自造的 5/6）：
-                                        // 内部归一化成组队模式的 3/4，仅用 DuoTeam 标记区分，保证后续分包/结算逻辑与组队模式一致；
-                                        // WireGameType 保留原始值，建房/房间信息里按它下发给客户端
-                                        byte channelGameType = byte.Parse(channel.Attribute("gameType").Value);
-                                        var channelValue = new Channel
-                                        {
-                                            Name = channel.Attribute("name").Value,
-                                            CreateSpeed = byte.Parse(channel.Attribute("createSpeed").Value),
-                                            DuoTeam = DuoTeamMode.IsDuoGameType(channelGameType),
-                                            GameType = DuoTeamMode.ToBaseGameType(channelGameType),
-                                            WireGameType = channelGameType,
-                                        };
-                                        // 情况1：无openPeriod属性 → 直接加入结果
-                                        if (openPeriodAttr == null)
-                                        {
-                                            GameSupport.Channels.TryAdd(i++, channelValue);
-                                            continue;
-                                        }
-                                        // 情况2：有openPeriod属性 → 判断时间范围
-                                        string openPeriod = openPeriodAttr.Value;
-                                        string[] periodParts = openPeriod.Split('~');
-                                        string startText = periodParts.Length > 0 ? periodParts[0] : "";
-                                        // 解析开始时间：兼容 yyyy-MM-ddTHH:mm:ss 与 yyyyMMddTHHmmss
-                                        if (!TryParseChannelPeriod(startText, out DateTime startTime))
-                                        {
-                                            // 解析不了就按「已开放」处理：旧实现直接跳过，会让整档频道凭空少掉
-                                            Log.Debug($"警告：{channelValue.Name} 的openPeriod无法解析，按已开放处理：{openPeriod}");
-                                            GameSupport.Channels.TryAdd(i++, channelValue);
-                                            continue;
-                                        }
-                                        // 当前时间 >= 开始时间 → 加入结果（*表示无结束时间）
-                                        if (now >= startTime)
-                                        {
-                                            GameSupport.Channels.TryAdd(i++, channelValue);
-                                        }
-                                    }
-                                }
+                                // 全量读取：活跃节点 + 注释里的历史频道，不按 openPeriod 筛选
+                                GameSupport.LoadChannelsFromXml(packFileInfo.GetData());
                             }
                             if (fullName == $"zeta_/{regionCode}/content/mix/mixTable.xml")
                             {
