@@ -21,25 +21,25 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqInitClubHousePacket"/> 数据包。</summary>
-    internal sealed class PqInitClubHousePacket : BuiltInPacketHandler
+    internal sealed class PqInitClubHousePacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqInitClubHousePacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
+            ClubInfo club = ClubStore.GetByNickname(session.Client.Nickname);
             using (OutPacket outPacket = new OutPacket("PrInitClubHousePacket"))
             {
-                outPacket.WriteString(ProfileService.GetProfileConfig(session.Client.Nickname).Rider.ClubName);
-                outPacket.WriteByte(5);
-                outPacket.WriteByte(5);
-                outPacket.WriteInt(500);
-                outPacket.WriteInt(500);
-                outPacket.WriteInt(3000000);
-                outPacket.WriteInt(1000);
-                outPacket.WriteInt(ProfileService.GetProfileConfig(session.Client.Nickname).Rider.ClubMark_LOGO);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
+                outPacket.WriteString(club == null ? "" : club.Name);
+                outPacket.WriteByte((byte)(club?.Level ?? 0));
+                outPacket.WriteByte((byte)Math.Min(4, club?.Level ?? 0));
+                outPacket.WriteInt(club?.Members.Count ?? 0);
+                outPacket.WriteInt(club?.MaxMembers ?? 0);
+                outPacket.WriteUInt(club?.Activity ?? 0);
+                outPacket.WriteUInt(club?.Bank ?? 0);
+                outPacket.WriteInt(club?.Logo ?? 0);
+                outPacket.WriteInt(club?.Line ?? 0);
+                outPacket.WriteLong(0);
                 session.Client.Send(outPacket);
             }
             return true;

@@ -21,7 +21,7 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqChangeClubMarkPacket"/> 数据包。</summary>
-    internal sealed class PqChangeClubMarkPacket : BuiltInPacketHandler
+    internal sealed class PqChangeClubMarkPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqChangeClubMarkPacket;
 
@@ -29,14 +29,13 @@ namespace KartRider.Packet
         {
             int oldClubMark = inPacket.ReadInt();
             int newClubMark = inPacket.ReadInt();
+            ClubInfo club = ClubStore.Resolve(0, session.Client.Nickname);
+            bool ok = club != null && ClubStore.ChangeMark(club.Id, session.Client.Nickname, newClubMark);
             using (OutPacket outPacket = new OutPacket("PrChangeClubMarkPacket"))
             {
-                outPacket.WriteInt(newClubMark);
+                outPacket.WriteInt(ok ? newClubMark : oldClubMark);
                 outPacket.WriteInt(1000);
                 session.Client.Send(outPacket);
-                var changeMarkConfig = ProfileService.GetProfileConfig(session.Client.Nickname);
-                changeMarkConfig.Rider.ClubMark_LOGO = newClubMark;
-                ProfileService.Save(session.Client.Nickname, changeMarkConfig);
             }
             return true;
         }

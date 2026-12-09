@@ -21,7 +21,7 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqCheckMyLeaveDatePacket"/> 数据包。</summary>
-    internal sealed class PqCheckMyLeaveDatePacket : BuiltInPacketHandler
+    internal sealed class PqCheckMyLeaveDatePacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqCheckMyLeaveDatePacket;
 
@@ -29,7 +29,7 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrCheckMyLeaveDatePacket"))
             {
-                outPacket.WriteInt(0);
+                outPacket.WriteInt(ClubStore.HasLeaveCooldown(session.Client.Nickname) ? 3 : 0);
                 session.Client.Send(outPacket);
             }
             return true;

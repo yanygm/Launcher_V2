@@ -21,7 +21,7 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqGetClubWaitingCrewCountPacket"/> 数据包。</summary>
-    internal sealed class PqGetClubWaitingCrewCountPacket : BuiltInPacketHandler
+    internal sealed class PqGetClubWaitingCrewCountPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqGetClubWaitingCrewCountPacket;
 
@@ -29,7 +29,10 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrGetClubWaitingCrewCountPacket"))
             {
-                outPacket.WriteHexString("01 00 00 00 01 00 00 00");
+                uint clubId = inPacket.Available >= 4 ? inPacket.ReadUInt() : 0u;
+                ClubInfo club = ClubStore.Resolve(clubId, session.Client.Nickname);
+                outPacket.WriteInt(ClubStore.CanManage(club, session.Client.Nickname) ? club.Waiting.Count : 0);
+                outPacket.WriteInt(50);                    // 官服等待列表容量固定 50
                 session.Client.Send(outPacket);
             }
             return true;

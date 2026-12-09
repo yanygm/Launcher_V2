@@ -29,10 +29,10 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrCheckClubDirtyTimePacket"))
             {
-                outPacket.WriteHexString("D43C1B01ED7E0B00");
+                outPacket.WriteLong(0);
                 outPacket.WriteDateTime(DateTime.Now);
                 outPacket.WriteInt(0);
-                outPacket.WriteHexString("22394703A87F0B00880AFB03A67F0B0000000000000000000000000000000000");
+                outPacket.WriteBytes(new byte[32]);
                 session.Client.Send(outPacket);
             }
             return true;

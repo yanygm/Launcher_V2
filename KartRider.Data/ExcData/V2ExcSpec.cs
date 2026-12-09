@@ -520,7 +520,7 @@ namespace ExcData
                     Kart.driftGaugeFactor = 2f;
                     Kart.chargeAntiCollideBalance = 0.8f;
                 }
-                else if (Kart.defaultExceedType == 11)
+                else if (Kart.defaultExceedType == 11)//L时间+
                 {
                     Kart.chargeInstAccelGaugeByBoost = 0.02f;
                     Kart.chargeInstAccelGaugeByGrip = 0.07f;
@@ -545,80 +545,11 @@ namespace ExcData
                     Kart.driftGaugeFactor = 2f;
                     Kart.chargeAntiCollideBalance = 0.8f;
                 }
-                else if (Kart.defaultExceedType == 99)//小东B+
-                {
-                    Kart.chargeInstAccelGaugeByBoost = 0.024f;
-                    Kart.chargeInstAccelGaugeByGrip = 0.06f;
-                    Kart.chargeInstAccelGaugeByWall = 0.15f;
-                    Kart.instAccelFactor = 1.19f;
-                    Kart.instAccelGaugeCooldownTime = 3000;
-                    Kart.instAccelGaugeLength = 2400f;
-                    Kart.instAccelGaugeMinUsable = 400f;
-                    Kart.instAccelGaugeMinVelBound = 0f;
-                    Kart.instAccelGaugeMinVelLoss = 50f;
-                    Kart.useExtendedAfterBoosterMore = 0;
-                    Kart.wallCollGaugeCooldownTime = 3000;
-                    Kart.wallCollGaugeMaxVelLoss = 200f;
-                    Kart.wallCollGaugeMinVelBound = 200f;
-                    Kart.wallCollGaugeMinVelLoss = 50f;
-
-                    Kart.chargeInstAccelGaugeByWallAdded = 0.09f;
-                    Kart.chargeInstAccelGaugeByBoostAdded = 0.03f;
-                    Kart.chargerSystemboosterUseCount = 4;
-                    Kart.chargerSystemUseTime = 3000f;
-                    Kart.chargeBoostBySpeedAdded = 350f;
-                    Kart.driftGaugeFactor = 2f;
-                    Kart.chargeAntiCollideBalance = 0.8f;
-                }
-                else if (Kart.defaultExceedType == 100)//小东C
-                {
-                    Kart.chargeInstAccelGaugeByBoost = 0.03f;
-                    Kart.chargeInstAccelGaugeByGrip = 0.06f;
-                    Kart.chargeInstAccelGaugeByWall = 0.1f;
-                    Kart.instAccelFactor = 1.18f;
-                    Kart.instAccelGaugeCooldownTime = 3000;
-                    Kart.instAccelGaugeLength = 1500f;
-                    Kart.instAccelGaugeMinUsable = 180f;
-                    Kart.instAccelGaugeMinVelBound = 0f;
-                    Kart.instAccelGaugeMinVelLoss = 50f;
-                    Kart.useExtendedAfterBoosterMore = 0;
-                    Kart.wallCollGaugeCooldownTime = 3000;
-                    Kart.wallCollGaugeMaxVelLoss = 200f;
-                    Kart.wallCollGaugeMinVelBound = 210f;
-                    Kart.wallCollGaugeMinVelLoss = 50f;
-
-                    Kart.chargeInstAccelGaugeByWallAdded = 0.09f;
-                    Kart.chargeInstAccelGaugeByBoostAdded = 0.03f;
-                    Kart.chargerSystemboosterUseCount = 4;
-                    Kart.chargerSystemUseTime = 3000f;
-                    Kart.chargeBoostBySpeedAdded = 350f;
-                    Kart.driftGaugeFactor = 2f;
-                    Kart.chargeAntiCollideBalance = 0.8f;
-                }
                 else
                 {
-                    Kart.chargeInstAccelGaugeByBoost = 0.02f;
-                    Kart.chargeInstAccelGaugeByGrip = 0.06f;
-                    Kart.chargeInstAccelGaugeByWall = 0.15f;
-                    Kart.instAccelFactor = 1.11f;
-                    Kart.instAccelGaugeCooldownTime = 3000;
-                    Kart.instAccelGaugeLength = 2500f;
-                    Kart.instAccelGaugeMinUsable = 750f;
-                    Kart.instAccelGaugeMinVelBound = 0f;
-                    Kart.instAccelGaugeMinVelLoss = 50f;
-                    Kart.useExtendedAfterBoosterMore = (byte)(false ? 1 : 0);
-                    Kart.wallCollGaugeCooldownTime = 3000;
-                    Kart.wallCollGaugeMaxVelLoss = 200f;
-                    Kart.wallCollGaugeMinVelBound = 200f;
-                    Kart.wallCollGaugeMinVelLoss = 50f;
-
-                    Kart.chargeInstAccelGaugeByWallAdded = 0f;
-                    Kart.chargeInstAccelGaugeByBoostAdded = 0f;
-                    Kart.chargerSystemboosterUseCount = 0;
-                    Kart.chargerSystemUseTime = 0;
-                    Kart.chargeBoostBySpeedAdded = 0f;
-                    Kart.driftGaugeFactor = 0f;
-                    Kart.chargeAntiCollideBalance = 1f;
+                    // 1-11 之外的类型（含 99/100 及任意自定义 ID）：
+                    // Profile\Exceed.json 里有相同 ID 且能解析就用它，否则用启动器兜底值。
+                    ExceedTable.Apply(Kart.defaultExceedType, Kart);
                 }
             }
         }

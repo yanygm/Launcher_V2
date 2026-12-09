@@ -55,7 +55,42 @@ namespace Profile
         /// <summary>ModelMax.xml 的实际路径（Program / ModelMaxTable / 后台统一读这里）。</summary>
         public static string ModelMax_LoadFile => DefaultModelMax_LoadFile;
 
+        /// <summary>
+        /// V2 超越类型的参数覆盖文件：Profile\Exceed.json。
+        /// 只用于 1-11 之外的 defaultExceedType；文件不存在、无对应 ID 或格式错误时，
+        /// 使用 V2ExcSpec else 分支的启动器兜底值；存在时按时间戳实时重载。
+        /// </summary>
+        public static string DefaultExceed_LoadFile = Path.GetFullPath(Path.Combine(ProfileDir, @"Exceed.json"));
+
+        /// <summary>Exceed.json 的实际路径（ExceedTable 统一读这里）。</summary>
+        public static string Exceed_LoadFile => DefaultExceed_LoadFile;
+
         public static string Coupon = Path.GetFullPath(Path.Combine(ProfileDir, @"Coupon.json"));
+
+        /// <summary>
+        /// 俱乐部数据目录：启动器当前目录下的 Club（与 Profile 平级）。
+        /// Profile 专门存放玩家数据（Profile\{昵称}\Launcher.json），俱乐部数据不能混进去，
+        /// 否则昵称叫 "Club" 的玩家资料会和俱乐部文件写在同一目录。
+        /// </summary>
+        public static string ClubDir = Path.GetFullPath(Path.Combine(appDir, @"Club"));
+
+        /// <summary>
+        /// 单个俱乐部文件路径：Club\{俱乐部Id}_{俱乐部名}.json（启动器当前目录下）。
+        /// 俱乐部名放在文件名末尾便于直接辨认；Id 前缀保证重名俱乐部不互相覆盖。
+        /// 文件名中的非法字符会被替换成下划线。
+        /// </summary>
+        public static string GetClubFile(uint clubId, string clubName)
+        {
+            string name = clubName ?? "";
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                name = name.Replace(c, '_');
+            }
+            name = name.Trim().TrimEnd('.', ' ');
+            if (string.IsNullOrEmpty(name)) name = "club";
+            if (name.Length > 60) name = name.Substring(0, 60);
+            return Path.GetFullPath(Path.Combine(ClubDir, $"{clubId}_{name}.json"));
+        }
 
         /// <summary>
         /// 昵称 → 路径集合。原实现是普通 Dictionary，被多个会话线程并发 Load/Remove/索引，

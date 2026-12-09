@@ -30,9 +30,22 @@ namespace KartRider.Packet
             {
                 return false;
             }
-            return Handle(session, context.Packet);
+            return HandleBuiltIn(session, context.Packet);
         }
 
+        protected virtual bool HandleBuiltIn(SessionGroup session, InPacket packet) => Handle(session, packet);
+
         protected abstract bool Handle(SessionGroup session, InPacket packet);
+    }
+
+    internal abstract class ClubPacketHandler : BuiltInPacketHandler
+    {
+        protected sealed override bool HandleBuiltIn(SessionGroup session, InPacket packet)
+        {
+            lock (ClubStore.Gate)
+            {
+                return Handle(session, packet);
+            }
+        }
     }
 }

@@ -21,31 +21,45 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqCreateClubPacket"/> 数据包。</summary>
-    internal sealed class PqCreateClubPacket : BuiltInPacketHandler
+    internal sealed class PqCreateClubPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqCreateClubPacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            var createClubConfig = ProfileService.GetProfileConfig(session.Client.Nickname);
-            createClubConfig.Rider.ClubName = inPacket.ReadString();
-            createClubConfig.Rider.ClubIntro = inPacket.ReadString();
-            createClubConfig.Rider.ClubMark_LOGO = inPacket.ReadInt();
+            string name = inPacket.ReadString();
+            string intro = inPacket.ReadString();
+            int logo = inPacket.ReadInt();
             // IDA: PqCreateClubPacket = string + string + int + int
-            if (inPacket.Available >= 4) inPacket.ReadInt();
-            ProfileService.Save(session.Client.Nickname, createClubConfig);
+            int line = inPacket.Available >= 4 ? inPacket.ReadInt() : 0;
+            string nickname = session.Client.Nickname;
+            ClubInfo club = ClubStore.Create(nickname, name, intro, logo, line, out uint lucci);
+            if (club == null)
+            {
+                Log.Info($"[Club] {nickname} 创建俱乐部失败：{name}");
+                SendCreateResult(session, 0, line, 1, lucci);
+                return true;
+            }
+
             using (OutPacket outPacket = new OutPacket("PrNewCareerNoticePacket"))
             {
                 session.Client.Send(outPacket);
             }
+            SendCreateResult(session, club.Id, club.Line, 0, lucci);
+            Log.Info($"[Club] {nickname} 创建俱乐部 {club.Id} {club.Name}，扣费={ClubStore.CreateCost}，剩余Lucci={lucci}");
+            return true;
+        }
+
+        private static void SendCreateResult(SessionGroup session, uint clubId, int line, int result, uint lucci)
+        {
             using (OutPacket outPacket = new OutPacket("PrCreateClubPacket"))
             {
-                outPacket.WriteInt(createClubConfig.Rider.ClubCode);
-                outPacket.WriteInt(createClubConfig.Rider.ClubMark_LINE);
-                outPacket.WriteInt(0);
+                outPacket.WriteUInt(clubId);
+                outPacket.WriteInt(line);
+                outPacket.WriteInt(result);   // 0=成功，1=失败
+                outPacket.WriteUInt(lucci);   // 剩余金币，客户端据此刷新显示
                 session.Client.Send(outPacket);
             }
-            return true;
         }
     }
 }

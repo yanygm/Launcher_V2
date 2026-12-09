@@ -691,7 +691,9 @@ namespace KartRider
                     outPacket.WriteInt(200000);
                 else
                     outPacket.WriteInt(0);
-                if (config.Rider.ClubMark_LOGO == 0)
+                // Logo 可以是 0，是否入会以及展示内容全部以俱乐部存储为准
+                ClubInfo club = ClubStore.GetByNickname(nickname);
+                if (club == null)
                 {
                     outPacket.WriteInt(0);
                     outPacket.WriteInt(0);
@@ -700,10 +702,10 @@ namespace KartRider
                 }
                 else
                 {
-                    outPacket.WriteInt(config.Rider.ClubCode);
-                    outPacket.WriteInt(config.Rider.ClubMark_LOGO);
-                    outPacket.WriteInt(config.Rider.ClubMark_LINE);
-                    outPacket.WriteString(config.Rider.ClubName);
+                    outPacket.WriteUInt(club.Id);
+                    outPacket.WriteInt(club.Logo);
+                    outPacket.WriteInt(club.Line);
+                    outPacket.WriteString(club.Name);
                 }
                 outPacket.WriteInt(0);
                 outPacket.WriteByte(config.Rider.Ranker);
@@ -714,33 +716,40 @@ namespace KartRider
 
         public static void PrCheckMyClubStatePacket(SessionGroup Parent, string Nickname)
         {
+            // 以前 config/Rider 为空时直接 return，客户端等不到应答会卡住；
+            // 现在即使读不到资料也继续走下面的空俱乐部分支回包。
             var config = ProfileService.GetProfileConfig(Nickname);
             if (config?.Rider == null)
             {
-                Log.Info($"[PrCheckMyClubStatePacket] Warning: ProfileConfig or Rider is null for {Nickname}");
-                return;
+                Log.Warn($"[PrCheckMyClubStatePacket] ProfileConfig or Rider is null for {Nickname}，回空俱乐部状态");
             }
+            ClubInfo club = ClubStore.GetByNickname(Nickname);
             var server = MultyPlayer.GetServerEndPoint(Parent);
             using (OutPacket outPacket = new OutPacket("PrCheckMyClubStatePacket"))
             {
-                if (config.Rider.ClubMark_LOGO == 0)
+                if (club == null)
                 {
                     outPacket.WriteInt(0);
                     outPacket.WriteString("");
                     outPacket.WriteInt(0);
                     outPacket.WriteInt(0);
+                    outPacket.WriteShort(0);
+                    outPacket.WriteString("");
+                    outPacket.WriteInt(0);
+                    outPacket.WriteByte(0);
                 }
                 else
                 {
-                    outPacket.WriteInt(config.Rider.ClubCode);
-                    outPacket.WriteString(config.Rider.ClubName);
-                    outPacket.WriteInt(config.Rider.ClubMark_LOGO);
-                    outPacket.WriteInt(config.Rider.ClubMark_LINE);
+                    outPacket.WriteUInt(club.Id);
+                    outPacket.WriteString(club.Name);
+                    outPacket.WriteInt(club.Logo);
+                    outPacket.WriteInt(club.Line);
+                    ClubMember self = club.Members.Find(m => string.Equals(m.Nickname, Nickname, StringComparison.OrdinalIgnoreCase));
+                    outPacket.WriteShort(self == null ? (short)0 : (short)self.Grade);
+                    outPacket.WriteString(ClubStore.LeaderOf(club));
+                    outPacket.WriteInt(club.Members.Count);
+                    outPacket.WriteByte((byte)club.Level);
                 }
-                outPacket.WriteShort(5);//Grade
-                outPacket.WriteString(Nickname);
-                outPacket.WriteInt(0);//ClubMember
-                outPacket.WriteByte(5);//Level
                 outPacket.WriteEndPoint(server.Address, (ushort)(ProfileService.SettingConfig.ServerPort + 2));
                 Parent.Client.Send(outPacket);
             }

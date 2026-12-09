@@ -21,7 +21,7 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqGetClubRecordPacket"/> 数据包。</summary>
-    internal sealed class PqGetClubRecordPacket : BuiltInPacketHandler
+    internal sealed class PqGetClubRecordPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqGetClubRecordPacket;
 
@@ -29,7 +29,7 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrGetClubRecordPacket"))
             {
-                outPacket.WriteHexString("00000000000000000000000000000000");
+                ClubPackets.WriteRecordCounts(outPacket, ClubStore.GetByNickname(session.Client.Nickname));
                 outPacket.WriteDateTime(DateTime.Now);
                 outPacket.WriteInt(0);
                 session.Client.Send(outPacket);

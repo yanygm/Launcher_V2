@@ -1,45 +1,32 @@
-using ExcData;
-using KartRider;
-using KartRider.Common.Network;
-using KartRider.Common.Utilities;
 using KartRider.IO.Packet;
 using KartRider.Logging;
 using KartRider_PacketName;
-using Profile;
-using RiderData;
-using System;
-using System.Collections.Generic;
-using System.Data.Common;
-using System.IO;
-using System.Linq;
-using System.Net;
-using System.Text;
-using System.Windows.Forms.Design;
-using System.Xml;
-using System.Xml.Linq;
 
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqClubSupportPacket"/> 数据包。</summary>
-    internal sealed class PqClubSupportPacket : BuiltInPacketHandler
+    internal sealed class PqClubSupportPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqClubSupportPacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            int LUCCI = inPacket.ReadInt();
+            uint amount = inPacket.Available >= sizeof(uint) ? inPacket.ReadUInt() : 0;
+            string nickname = session.Client.Nickname;
+            int result = ClubStore.Donate(nickname, amount, out ClubInfo club, out uint remaining);
+
             using (OutPacket outPacket = new OutPacket("PrClubSupportPacket"))
             {
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(LUCCI);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteUInt(ProfileService.GetProfileConfig(session.Client.Nickname).Rider.Lucci);
+                // 官服捐助 1 档：PrGetRider 1582354 → PrClubSupportPacket 1572354。
+                outPacket.WriteUInt(remaining);
+                outPacket.WriteUInt(club?.Bank ?? 0);
+                outPacket.WriteUInt(result == 0 ? amount : 0);
+                outPacket.WriteUInt(result == 0 ? ClubStore.GetMember(club, nickname).Donated : 0);
+                ClubPackets.WriteDonationHistory(outPacket, result == 0 ? club : null);
+                outPacket.WriteInt(result);
                 session.Client.Send(outPacket);
             }
+            Log.Info($"[Club] {nickname} 捐助 {amount}，结果={result}，剩余Lucci={remaining}，俱乐部资金={club?.Bank ?? 0}");
             return true;
         }
     }

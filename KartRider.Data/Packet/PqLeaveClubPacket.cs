@@ -21,17 +21,19 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqLeaveClubPacket"/> 数据包。</summary>
-    internal sealed class PqLeaveClubPacket : BuiltInPacketHandler
+    internal sealed class PqLeaveClubPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqLeaveClubPacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            int ClubID = inPacket.ReadInt();
+            uint ClubID = inPacket.ReadUInt();
+            // 只退出请求里指定的俱乐部，不清理玩家在其它俱乐部的申请记录之外的资料
+            bool ok = ClubID != 0 && ClubStore.Leave(session.Client.Nickname, ClubID);
             using (OutPacket outPacket = new OutPacket("PrLeaveClubPacket"))
             {
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(ClubID);
+                outPacket.WriteInt(ok ? 48 : 0);
+                outPacket.WriteByte((byte)(ok ? 0 : 1));
                 session.Client.Send(outPacket);
             }
             return true;

@@ -21,7 +21,7 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqCheckMyClubStatePacket"/> 数据包。</summary>
-    internal sealed class PqCheckMyClubStatePacket : BuiltInPacketHandler
+    internal sealed class PqCheckMyClubStatePacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqCheckMyClubStatePacket;
 

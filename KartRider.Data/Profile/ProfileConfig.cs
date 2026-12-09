@@ -139,15 +139,16 @@ namespace Profile
     {
         public ushort BanType { get; set; } = 0; // 1:ID已登录 2:账号封停 3:非加盟网吧 4:ID错误 5:禁止IP登录 6:ID不正确
 
-        public int ClubCode { get; set; } = 10000;
+        public uint ClubCode { get; set; } = 0;
 
         public int ClubMark_LOGO { get; set; } = 0; //343 베로
 
         public int ClubMark_LINE { get; set; } = 0;
 
-        public string ClubName { get; set; } = "TCCstar";
+        public string ClubName { get; set; } = "";
 
-        public string ClubIntro { get; set; } = "跑跑卡丁车交流群：84338611\n单机启动器下载地址：https://yanygm.github.io/Launcher_V2/";
+        public string ClubIntro { get; set; } = "";
+        public DateTime? ClubLeftAtUtc { get; set; }
 
         public string RiderIntro { get; set; } = "";
 

@@ -445,7 +445,8 @@ public class MyRoomData
         GameSupport.GetRider(nickname, outPacket);
         outPacket.WriteUInt(profile.Rider.RP);
         outPacket.WriteBytes(new byte[29]);
-        outPacket.WriteString(profile.Rider.ClubName);
+        ClubInfo club = ClubStore.GetByNickname(nickname);
+        outPacket.WriteString(club == null ? "" : club.Name);
         outPacket.WriteByte(0);
     }
 

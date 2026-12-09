@@ -21,21 +21,21 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqChangeClubIntroPacket"/> 数据包。</summary>
-    internal sealed class PqChangeClubIntroPacket : BuiltInPacketHandler
+    internal sealed class PqChangeClubIntroPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqChangeClubIntroPacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            var changeIntroConfig = ProfileService.GetProfileConfig(session.Client.Nickname);
-            changeIntroConfig.Rider.ClubIntro = inPacket.ReadString();
-            // IDA: PqChangeClubIntroPacket = string + int + int
+            string intro = inPacket.ReadString();
+            // IDA: PqChangeClubIntroPacket = string + int + int（最后一个是俱乐部编号）
             if (inPacket.Available >= 4) inPacket.ReadInt();
-            if (inPacket.Available >= 4) inPacket.ReadInt();
-            ProfileService.Save(session.Client.Nickname, changeIntroConfig);
+            uint clubId = inPacket.Available >= 4 ? inPacket.ReadUInt() : 0u;
+            ClubInfo club = ClubStore.Resolve(clubId, session.Client.Nickname);
+            bool ok = club != null && ClubStore.ChangeIntro(club.Id, session.Client.Nickname, intro);
             using (OutPacket outPacket = new OutPacket("PrChangeClubIntroPacket"))
             {
-                outPacket.WriteInt(0);
+                outPacket.WriteInt(ok ? 0 : 1);
                 session.Client.Send(outPacket);
             }
             return true;

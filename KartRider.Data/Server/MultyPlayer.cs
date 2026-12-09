@@ -1255,15 +1255,17 @@ public static class MultyPlayer
                 outPacket.WriteHexString("FF 00 00 00");
 
                 outPacket.WriteByte(pConfig.Rider.LicenseLevel); // 玩家真实驾照等级
-                if (pConfig.Rider.ClubMark_LOGO == 0)
+                // Logo 可以是 0，是否入会以及展示内容全部以俱乐部存储为准
+                ClubInfo club = ClubStore.GetByNickname(p.Nickname);
+                if (club == null)
                 {
                     outPacket.WriteString("");
                     outPacket.WriteInt(0);
                 }
                 else
                 {
-                    outPacket.WriteString(pConfig.Rider.ClubName);
-                    outPacket.WriteInt(pConfig.Rider.ClubMark_LOGO);
+                    outPacket.WriteString(club.Name);
+                    outPacket.WriteInt(club.Logo);
                 }
                 outPacket.WriteBytes(new byte[19]);
             }
@@ -2862,7 +2864,8 @@ public static class MultyPlayer
                     outPacket.WriteBytes(new byte[40]);
                     outPacket.WriteHexString("FF");
                     outPacket.WriteBytes(new byte[37]);
-                    outPacket.WriteInt(p4Config.Rider.ClubMark_LOGO);
+                    ClubInfo p4Club = ClubStore.GetByNickname(p4.Nickname);
+                    outPacket.WriteInt(p4Club == null ? 0 : p4Club.Logo);
                     outPacket.WriteBytes(new byte[39]);
                 }
             }

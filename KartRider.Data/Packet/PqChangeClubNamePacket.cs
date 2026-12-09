@@ -21,22 +21,21 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqChangeClubNamePacket"/> 数据包。</summary>
-    internal sealed class PqChangeClubNamePacket : BuiltInPacketHandler
+    internal sealed class PqChangeClubNamePacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqChangeClubNamePacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            string oldClubName = inPacket.ReadString();
+            inPacket.ReadString();                         // 旧名称
             string newClubName = inPacket.ReadString();
+            ClubInfo club = ClubStore.Resolve(0, session.Client.Nickname);
+            bool ok = club != null && ClubStore.ChangeName(club.Id, session.Client.Nickname, newClubName);
             using (OutPacket outPacket = new OutPacket("PrChangeClubNamePacket"))
             {
-                outPacket.WriteString(newClubName);
+                outPacket.WriteString(ok ? newClubName : (club == null ? "" : club.Name));
                 outPacket.WriteInt(1000);
                 session.Client.Send(outPacket);
-                var changeNameConfig = ProfileService.GetProfileConfig(session.Client.Nickname);
-                changeNameConfig.Rider.ClubName = newClubName;
-                ProfileService.Save(session.Client.Nickname, changeNameConfig);
             }
             return true;
         }

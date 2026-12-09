@@ -34,32 +34,17 @@ namespace KartRider.Packet
             ushort preferred = inPacket.Available >= 2 ? inPacket.ReadUShort() : (ushort)0;
             uint clubArg = inPacket.Available >= 4 ? inPacket.ReadUInt() : 0u;
 
-            ushort channelId = FindClubChannelId();
             using (OutPacket outPacket = new OutPacket("PrChannelSwitch"))
             {
                 outPacket.WriteInt(1);                              // 模式 1 = 进入俱乐部界面
-                outPacket.WriteUShort(channelId);
+                outPacket.WriteUShort(DefaultClubChannelId);
                 outPacket.WriteUShort(0);                            // 迁移令牌
                 outPacket.WriteEndPoint(IPAddress.Any, 0);           // 端点为 0：不重建连接
                 session.Client.Send(outPacket);
             }
             Log.Info($"[Club] {session.Client.Nickname} 进入俱乐部: 模式组={gameType} 首选={preferred} 参数={clubArg} "
-                     + $"→ 下发频道={channelId}");
+                     + $"→ 下发频道={DefaultClubChannelId}");
             return true;
-        }
-
-        /// <summary>在 channel.xml 的频道表里找俱乐部频道，找不到就用默认编号。</summary>
-        private static ushort FindClubChannelId()
-        {
-            foreach (var channel in GameSupport.Channels)
-            {
-                if (channel.Value.Name != null
-                    && channel.Value.Name.IndexOf("club", System.StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return channel.Key;
-                }
-            }
-            return DefaultClubChannelId;
         }
     }
 }

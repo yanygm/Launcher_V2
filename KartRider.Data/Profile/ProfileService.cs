@@ -144,15 +144,20 @@ namespace Profile
 
         public static void Save(string Nickname, ProfileConfig config)
         {
+            TrySave(Nickname, config);
+        }
+
+        internal static bool TrySave(string Nickname, ProfileConfig config)
+        {
             if (string.IsNullOrEmpty(Nickname) || config == null)
             {
-                return;
+                return false;
             }
 
             fileName file = FileName.Load(Nickname);
             if (file == null)
             {
-                return;
+                return false;
             }
 
             Entry entry = Cache.GetOrAdd(Nickname, _ => new Entry { Config = config, LoadedFromDisk = true });
@@ -165,7 +170,7 @@ namespace Profile
                 {
                     // 档案从未成功读到过真实数据：拒绝写盘，避免把玩家存档洗成默认值
                     Log.Warn($"[Profile] 拒绝保存 {Nickname}：当前档案未从磁盘成功加载（保护数据）");
-                    return;
+                    return false;
                 }
 
                 try
@@ -173,15 +178,17 @@ namespace Profile
                     string json = JsonHelper.Serialize(config);
                     if (entry.LastJson != null && string.Equals(entry.LastJson, json, StringComparison.Ordinal) && File.Exists(file.config_path))
                     {
-                        return; // 内容未变化，跳过写盘
+                        return true; // 内容未变化，跳过写盘
                     }
                     Metrics.Inc(ref Metrics.ProfileDiskWrites);
                     JsonHelper.WriteAllTextAtomic(file.config_path, json);
                     entry.LastJson = json;
+                    return true;
                 }
                 catch (Exception ex)
                 {
                     Log.Error($"[Profile] 保存档案失败 {Nickname}", ex);
+                    return false;
                 }
             }
         }

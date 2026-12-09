@@ -14,48 +14,19 @@ namespace KartRider.Packet
     /// 之前多写了一个 u8（应为 u16）并且缺了结尾 12 字节，客户端解析错位后俱乐部界面打不开，
     /// 会退回单人游戏界面。
     /// </remarks>
-    internal sealed class PqInitClubInfoPacket : BuiltInPacketHandler
+    internal sealed class PqInitClubInfoPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqInitClubInfoPacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            var config = ProfileService.GetProfileConfig(session.Client.Nickname);
-            if (config?.Rider == null)
-            {
-                return true;
-            }
-            var rider = config.Rider;
-            uint userNo = ClientManager.GetUserNO(session.Client.Nickname);
-
+            ClubInfo club = ClubStore.Resolve(0, session.Client.Nickname);
             using (OutPacket outPacket = new OutPacket("PrInitClubInfoPacket"))
             {
-                outPacket.WriteInt(rider.ClubCode);          // +16 俱乐部编号
-                outPacket.WriteString(rider.ClubName);       // +24 俱乐部名
-                outPacket.WriteDateTime(System.DateTime.Now);// +32 时间（u16 天 + u16 刻）
-                outPacket.WriteByte(5);                      // +36 俱乐部等级
-                outPacket.WriteByte(1);                      // +37 标志
-                outPacket.WriteUInt(userNo);                 // +40 玩家编号
-                outPacket.WriteString(session.Client.Nickname); // +48 昵称
-                outPacket.WriteInt(500);                     // +56 最大成员数
-                outPacket.WriteInt(0);                       // +60
-                outPacket.WriteInt(1000);                    // +64
-                outPacket.WriteShort(4);                     // +70 低 16 位
-                outPacket.WriteShort(-1);                // +70 高 16 位
-                outPacket.WriteString(rider.ClubIntro);      // +80 俱乐部介绍
-                outPacket.WriteInt(rider.ClubMark_LOGO);     // +88 队标
-                outPacket.WriteInt(rider.ClubMark_LINE);     // +92 队标底纹
-                outPacket.WriteInt(3000000);                 // +96 俱乐部活跃度
-                outPacket.WriteInt(1);                       // +100 附加数据标志（非 0 才会写后面 3 项）
-                outPacket.WriteInt(3000000);                 // +104 周活跃度
-                outPacket.WriteInt(3000000);                 // +108
-                outPacket.WriteInt(0);                       // +112
-                outPacket.WriteInt(0);                       // +144 追加 4 字节
-                outPacket.WriteLong(0);                      // +152 追加 8 字节
+                ClubPackets.WriteClubInfo(outPacket, club);
+                outPacket.WriteLong(0);
                 session.Client.Send(outPacket);
             }
-            Log.Info($"[Club] {session.Client.Nickname} 下发俱乐部信息: code={rider.ClubCode} name={rider.ClubName} "
-                     + $"logo={rider.ClubMark_LOGO} line={rider.ClubMark_LINE}");
             return true;
         }
     }

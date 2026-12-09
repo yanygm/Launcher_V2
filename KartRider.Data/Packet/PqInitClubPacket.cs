@@ -21,23 +21,18 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqInitClubPacket"/> 数据包。</summary>
-    internal sealed class PqInitClubPacket : BuiltInPacketHandler
+    internal sealed class PqInitClubPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqInitClubPacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            var clubSwitchConfig = ProfileService.GetProfileConfig(session.Client.Nickname);
+            // 是否已有俱乐部只认 ClubStore：玩家资料里的 ClubCode/ClubName 是同步展示字段，
+            // 旧存档可能带着默认值，且此时真实俱乐部还未创建，不能用它判定入会。
+            bool inClub = ClubStore.GetByNickname(session.Client.Nickname) != null;
             using (OutPacket outPacket = new OutPacket("PrInitClubPacket"))
             {
-                if (clubSwitchConfig.Rider.ClubMark_LOGO == 0)
-                {
-                    outPacket.WriteInt(0);
-                }
-                else
-                {
-                    outPacket.WriteInt(1);
-                }
+                outPacket.WriteInt(inClub ? 1 : 0);
                 session.Client.Send(outPacket);
             }
             return true;

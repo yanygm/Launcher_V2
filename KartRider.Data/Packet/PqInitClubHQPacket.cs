@@ -29,7 +29,11 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrInitClubHQPacket"))
             {
-                outPacket.WriteHexString("00000000000000000000000000F4010000");
+                outPacket.WriteByte(2);
+                outPacket.WriteInt(50);
+                outPacket.WriteInt(300000);
+                outPacket.WriteInt(80);
+                outPacket.WriteInt(500);
                 outPacket.WriteInt(10);
                 outPacket.WriteInt(0);
                 session.Client.Send(outPacket);
