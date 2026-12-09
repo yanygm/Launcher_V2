@@ -48,6 +48,8 @@ namespace KartRider
         public uint Activity { get; set; }
         public uint WeeklyActivity { get; set; }
         public DateOnly? ActivityWeek { get; set; }
+        public long DisplayRevision { get; set; }
+        public long WaitingRevision { get; set; }
         public uint Bank { get; set; }
         public byte AutoJoin { get; set; }
         public string AutoJoinChangedBy { get; set; } = "";
@@ -78,6 +80,23 @@ namespace KartRider
         Full = 4,
     }
 
+    internal enum ClubEditResult
+    {
+        Ok = 0,
+        Unavailable = 1,
+        ClubChanged = 3,
+        InsufficientBudget = 14,
+        DuplicateName = 19,
+    }
+
+    internal enum ClubCreateResult
+    {
+        Ok = 0,
+        DuplicateName = 1,
+        Unavailable = 2,
+        AlreadyMember = 6,
+    }
+
     /// <summary>
     /// 多俱乐部存储：每个俱乐部独立一个文件 Club\{俱乐部Id}_{创建时的俱乐部名}.json。
     /// 与 ModelMax / Exceed 一样按文件时间戳缓存，外部改文件后下次读取自动生效；
@@ -92,6 +111,10 @@ namespace KartRider
         internal static readonly object Gate = new object();
         internal const uint CreateCost = 100000;
         internal const int MaximumLevel = 5;
+        // 俱乐部预算扣款的单位为万金币；显示和实际扣款共用该值。
+        internal const uint RenameCost = 10;
+        internal const uint MarkChangeCost = 10;
+        internal const int UpgradeRequiredMembers = 1;
         private const uint DonationLucciPerUnit = 10000;
         private static ClubStoreData _data;
         private static string _snapshot = "";
@@ -248,7 +271,10 @@ namespace KartRider
                     }
                     if (club.CreatedAt == default) club.CreatedAt = File.GetCreationTime(file);
                     // 旧存档没有周标记，以最后写入所属周保留当周数据，跨周再清零。
-                    club.ActivityWeek ??= GetActivityWeek(File.GetLastWriteTimeUtc(file));
+                    DateTime writtenAt = File.GetLastWriteTimeUtc(file);
+                    club.ActivityWeek ??= GetActivityWeek(writtenAt);
+                    if (club.DisplayRevision == 0) club.DisplayRevision = writtenAt.Ticks;
+                    if (club.WaitingRevision == 0) club.WaitingRevision = club.DisplayRevision;
                     data.Clubs.Add(club);
                     _paths[fileId] = file;
                     if (fileId >= data.NextId && fileId < uint.MaxValue) data.NextId = fileId + 1;
@@ -264,14 +290,20 @@ namespace KartRider
         private static bool SameName(string left, string right) =>
             string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
-        private static bool Save(ClubInfo club, bool invalidateOnFailure = true)
+        private static bool Save(ClubInfo club, bool invalidateOnFailure = true, bool waitingChanged = false)
         {
+            long previousRevision = club.DisplayRevision;
+            long previousWaitingRevision = club.WaitingRevision;
             try
             {
                 Directory.CreateDirectory(FileName.ClubDir);
                 // 已有档案保留实际文件路径，改名只需一次原子写入，重载不会生出第二份同 ID。
                 string path = _paths.TryGetValue(club.Id, out string existing)
                     ? existing : FileName.GetClubFile(club.Id, club.Name);
+                // 俱乐部资料与成员列表同档保存；客户端用 64 位标记是否变化来刷新两份缓存。
+                club.DisplayRevision = Math.Max(DateTime.UtcNow.Ticks, previousRevision + 1);
+                if (waitingChanged || club.WaitingRevision == 0)
+                    club.WaitingRevision = club.DisplayRevision;
                 JsonHelper.WriteAllTextAtomic(path, JsonHelper.Serialize(club));
                 _paths[club.Id] = path;
                 _snapshot = DirectorySignature();
@@ -279,6 +311,8 @@ namespace KartRider
             }
             catch (Exception ex)
             {
+                club.DisplayRevision = previousRevision;
+                club.WaitingRevision = previousWaitingRevision;
                 Log.Error($"[ClubStore] 写入失败 {club.Id}: {ex.Message}");
                 if (invalidateOnFailure) Invalidate();
                 return false;
@@ -458,7 +492,7 @@ namespace KartRider
             config.Rider.ClubIntro = "";
             config.Rider.ClubMark_LOGO = 0;
             config.Rider.ClubMark_LINE = 0;
-            if (leftAtUtc.HasValue) config.Rider.ClubLeftAtUtc = leftAtUtc;
+            config.Rider.ClubLeftAtUtc = leftAtUtc;
             ProfileService.Save(nickname, config);
         }
 
@@ -475,20 +509,49 @@ namespace KartRider
         /// <summary>创建俱乐部：玩家不能已有俱乐部，名称也不能重复。</summary>
         public static ClubInfo Create(string nickname, string name, string intro, int logo, int line, out uint remaining)
         {
+            return Create(nickname, name, intro, logo, line, out remaining, out _);
+        }
+
+        internal static ClubInfo Create(string nickname, string name, string intro, int logo, int line,
+            out uint remaining, out ClubCreateResult result)
+        {
             name = name?.Trim();
             remaining = 0;
+            result = ClubCreateResult.Unavailable;
             if (string.IsNullOrEmpty(nickname)) return null;
             lock (Gate)
             {
                 var config = ProfileService.GetProfileConfig(nickname);
                 remaining = config?.Rider?.Lucci ?? 0;
-                if (remaining < CreateCost || string.IsNullOrEmpty(name)) return null;
-                if (GetByNickname(nickname) != null) return null;
-                if (GetAppliedClubs(nickname).Count != 0 || HasLeaveCooldown(nickname)) return null;
+                if (GetByNickname(nickname) != null)
+                {
+                    result = ClubCreateResult.AlreadyMember;
+                    return null;
+                }
+                if (string.IsNullOrEmpty(name) || remaining < CreateCost)
+                {
+                    Log.Info($"[Club] {nickname} 无法创建：名称为空={string.IsNullOrEmpty(name)}，金币={remaining}，创建费用={CreateCost}");
+                    return null;
+                }
+                if (HasLeaveCooldown(nickname))
+                {
+                    Log.Info($"[Club] {nickname} 无法创建：仍在退会冷却，退出时间={config.Rider.ClubLeftAtUtc:O}");
+                    return null;
+                }
+                if (GetAppliedClubs(nickname).Count != 0)
+                {
+                    Log.Info($"[Club] {nickname} 无法创建：仍有待审批的入会申请");
+                    return null;
+                }
                 foreach (ClubInfo existing in Data.Clubs)
                 {
-                    if (string.Equals(existing.Name, name, StringComparison.OrdinalIgnoreCase)) return null;
+                    if (SameName(existing.Name, name))
+                    {
+                        result = ClubCreateResult.DuplicateName;
+                        return null;
+                    }
                 }
+                const int initialLevel = 1;
                 var club = new ClubInfo
                 {
                     Id = Data.NextId++,
@@ -499,10 +562,10 @@ namespace KartRider
                     Leader = nickname,
                     CreatedAt = DateTime.Now,
                     ActivityWeek = GetActivityWeek(DateTimeOffset.UtcNow),
-                    Level = MaximumLevel,
-                    RiderCenterLevel = MaximumLevel,
-                    MaxMembers = MemberLimitForLevel(MaximumLevel),
-                    MaxActivity = ActivityLimitForLevel(MaximumLevel),
+                    Level = initialLevel,
+                    RiderCenterLevel = initialLevel,
+                    MaxMembers = MemberLimitForLevel(initialLevel),
+                    MaxActivity = ActivityLimitForLevel(initialLevel),
                 };
                 club.Members.Add(new ClubMember
                 {
@@ -511,10 +574,16 @@ namespace KartRider
                     Grade = 5,
                     JoinDate = DateTime.Now,
                 });
-                if (!SavePurchase(club, nickname, config, CreateCost)) return null;
+                if (!SavePurchase(club, nickname, config, CreateCost))
+                {
+                    remaining = config.Rider.Lucci;
+                    Log.Warn($"[Club] {nickname} 无法创建：俱乐部未能保存或创建费用未能扣款");
+                    return null;
+                }
                 remaining = config.Rider.Lucci;
                 _data.Clubs.Add(club);
                 SyncProfile(nickname, club);
+                result = ClubCreateResult.Ok;
                 Log.Info($"[Club] {nickname} 创建俱乐部 {club.Id} {club.Name}");
                 return club;
             }
@@ -562,7 +631,7 @@ namespace KartRider
                 {
                     club.Waiting.Add(member);
                 }
-                if (!Save(club)) return ClubJoinResult.NotFound;
+                if (!Save(club, waitingChanged: club.AutoJoin == 0)) return ClubJoinResult.NotFound;
                 if (club.AutoJoin != 0) SyncProfile(nickname, club);
                 Log.Info($"[Club] {nickname} 申请加入 {club.Id} {club.Name}（autoJoin={club.AutoJoin}）");
                 return ClubJoinResult.Ok;
@@ -574,7 +643,8 @@ namespace KartRider
             lock (Gate)
             {
                 ClubInfo club = Get(clubId);
-                return club != null && club.Waiting.RemoveAll(m => SameName(m.Nickname, nickname)) != 0 && Save(club);
+                return club != null && club.Waiting.RemoveAll(m => SameName(m.Nickname, nickname)) != 0
+                    && Save(club, waitingChanged: true);
             }
         }
 
@@ -596,7 +666,7 @@ namespace KartRider
                     waiting.JoinDate = DateTime.Now;
                     club.Members.Add(waiting);
                 }
-                if (!Save(club)) return false;
+                if (!Save(club, waitingChanged: true)) return false;
                 if (approve) SyncProfile(waiting.Nickname, club);
                 return true;
             }
@@ -638,8 +708,8 @@ namespace KartRider
                 int actorGrade = GradeOf(club, actor);
                 if (actorGrade < 4 || member == null || member.Grade >= actorGrade) return false;
                 club.Members.Remove(member);
-                club.Waiting.RemoveAll(m => m.UserNo == userNo);
-                if (!Save(club)) return false;
+                bool waitingChanged = club.Waiting.RemoveAll(m => m.UserNo == userNo) != 0;
+                if (!Save(club, waitingChanged: waitingChanged)) return false;
                 ClearProfile(member.Nickname);
                 return true;
             }
@@ -659,9 +729,10 @@ namespace KartRider
                 ClubMember member = GetMember(club, nickname);
                 if (member == null) return false;
                 club.Members.Remove(member);
-                club.Waiting.RemoveAll(m => string.Equals(m.Nickname, nickname, StringComparison.OrdinalIgnoreCase));
+                bool waitingChanged = club.Waiting.RemoveAll(m => SameName(m.Nickname, nickname)) != 0;
 
-                if (club.Members.Count == 0)
+                bool dissolved = club.Members.Count == 0;
+                if (dissolved)
                 {
                     if (!Delete(club)) return false;
                 }
@@ -674,9 +745,9 @@ namespace KartRider
                         next.GradeChangedAt = DateTime.Now;
                         club.Leader = next.Nickname;
                     }
-                    if (!Save(club)) return false;
+                    if (!Save(club, waitingChanged: waitingChanged)) return false;
                 }
-                ClearProfile(nickname, DateTime.UtcNow);
+                ClearProfile(nickname, dissolved ? null : DateTime.UtcNow);
                 return true;
             }
         }
@@ -771,22 +842,25 @@ namespace KartRider
             }
         }
 
-        public static bool ChangeName(uint clubId, string nickname, string newName)
+        internal static ClubEditResult ChangeName(uint clubId, string nickname, string oldName, string newName)
         {
             newName = newName?.Trim();
-            if (string.IsNullOrEmpty(newName)) return false;
+            if (newName == null || newName.Length < 2 || newName.Length > 10) return ClubEditResult.Unavailable;
             lock (Gate)
             {
                 ClubInfo club = Get(clubId);
-                if (club == null || !IsLeader(club, nickname)) return false;
+                if (!CanManage(club, nickname)) return ClubEditResult.Unavailable;
+                if (!SameName(club.Name, oldName) || SameName(club.Name, newName)) return ClubEditResult.ClubChanged;
+                if (club.Bank < RenameCost) return ClubEditResult.InsufficientBudget;
                 foreach (ClubInfo other in Data.Clubs)
                 {
-                    if (other != club && string.Equals(other.Name, newName, StringComparison.OrdinalIgnoreCase)) return false;
+                    if (other != club && SameName(other.Name, newName)) return ClubEditResult.DuplicateName;
                 }
                 club.Name = newName;
-                if (!Save(club)) return false;
+                club.Bank -= RenameCost;
+                if (!Save(club)) return ClubEditResult.Unavailable;
                 SyncAllMembers(club);
-                return true;
+                return ClubEditResult.Ok;
             }
         }
 
@@ -803,16 +877,21 @@ namespace KartRider
             }
         }
 
-        public static bool ChangeMark(uint clubId, string nickname, int logo)
+        internal static ClubEditResult ChangeMark(uint clubId, string nickname, int oldLogo, int logo, int oldLine, int line)
         {
             lock (Gate)
             {
                 ClubInfo club = Get(clubId);
-                if (club == null || !IsLeader(club, nickname)) return false;
+                if (!CanManage(club, nickname) || logo < 0 || line < 0) return ClubEditResult.Unavailable;
+                if (club.Logo != oldLogo || club.Line != oldLine || (club.Logo == logo && club.Line == line))
+                    return ClubEditResult.ClubChanged;
+                if (club.Bank < MarkChangeCost) return ClubEditResult.InsufficientBudget;
                 club.Logo = logo;
-                if (!Save(club)) return false;
+                club.Line = line;
+                club.Bank -= MarkChangeCost;
+                if (!Save(club)) return ClubEditResult.Unavailable;
                 SyncAllMembers(club);
-                return true;
+                return ClubEditResult.Ok;
             }
         }
 
@@ -846,7 +925,7 @@ namespace KartRider
                         club.WeeklyActivity = AddActivity(club.WeeklyActivity, total);
                         club.Activity = AddActivity(club.Activity, total);
                         if (Save(club, invalidateOnFailure: false))
-                            Log.Debug($"[Club] 俱乐部 {club.Id} 本局活跃度 +{total}");
+                            Log.Debug($"[Club] 俱乐部 {club.Id} 本局活跃度 +{total}，本周={club.WeeklyActivity}，累计={club.Activity}");
                         else
                             writeFailed = true;
                     }

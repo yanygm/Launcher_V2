@@ -10,9 +10,16 @@ namespace KartRider.Packet
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
             byte targetLevel = inPacket.Available == 1 ? inPacket.ReadByte() : (byte)0;
-            ClubStore.Upgrade(session.Client.Nickname, targetLevel, riderCenter: true);
+            string nickname = session.Client.Nickname;
+            ClubStore.Upgrade(nickname, targetLevel, riderCenter: true);
+            ClubInfo club = ClubStore.GetByNickname(nickname);
             using var reply = new OutPacket("PrUpgradeRiderCenterPacket");
             reply.WriteByte(0);
+            reply.WriteInt(club?.MaxMembers ?? 0);
+            ClubPackets.WriteUpgradeConditions(reply, club, riderCenter: true);
+            reply.WriteUInt(club?.Activity ?? 0);
+            reply.WriteUInt(club?.Bank ?? 0);
+            reply.WriteInt(0); // 客户端在最后一个 int 读取结果。
             session.Client.Send(reply);
             return true;
         }

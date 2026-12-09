@@ -17,11 +17,11 @@ namespace KartRider.Packet
             // IDA: PqCreateClubPacket = string + string + int + int
             int line = inPacket.Available >= 4 ? inPacket.ReadInt() : 0;
             string nickname = session.Client.Nickname;
-            ClubInfo club = ClubStore.Create(nickname, name, intro, logo, line, out uint lucci);
+            ClubInfo club = ClubStore.Create(nickname, name, intro, logo, line, out uint lucci, out ClubCreateResult result);
             if (club == null)
             {
-                Log.Info($"[Club] {nickname} 创建俱乐部失败：{name}");
-                SendCreateResult(session, 0, lucci, 1);
+                Log.Info($"[Club] {nickname} 创建俱乐部失败：{name}，结果={result}，剩余Lucci={lucci}");
+                SendCreateResult(session, 0, lucci, result);
                 return true;
             }
 
@@ -29,19 +29,19 @@ namespace KartRider.Packet
             {
                 session.Client.Send(outPacket);
             }
-            SendCreateResult(session, club.Id, lucci, 0);
+            SendCreateResult(session, club.Id, lucci, result);
             Log.Info($"[Club] {nickname} 创建俱乐部 {club.Id} {club.Name}，扣费={ClubStore.CreateCost}，剩余Lucci={lucci}");
             return true;
         }
 
-        private static void SendCreateResult(SessionGroup session, uint clubId, uint lucci, int result)
+        private static void SendCreateResult(SessionGroup session, uint clubId, uint lucci, ClubCreateResult result)
         {
             using (OutPacket outPacket = new OutPacket("PrCreateClubPacket"))
             {
                 outPacket.WriteUInt(clubId);
                 // 客户端只读 3 个整数：第二个刷新金币，第三个决定是否创建成功。
                 outPacket.WriteUInt(lucci);
-                outPacket.WriteInt(result);
+                outPacket.WriteInt((int)result);
                 session.Client.Send(outPacket);
             }
         }

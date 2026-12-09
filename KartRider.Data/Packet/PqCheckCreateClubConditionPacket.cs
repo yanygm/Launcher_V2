@@ -27,10 +27,10 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            // 官服：0=可以创建，2=已有俱乐部不能创建
             string nickname = session.Client.Nickname;
-            int result = ClubStore.GetByNickname(nickname) != null ? 2 :
-                (ClubStore.HasLeaveCooldown(nickname) || ClubStore.GetAppliedClubs(nickname).Count != 0 ? 1 : 0);
+            uint lucci = ProfileService.GetProfileConfig(nickname)?.Rider?.Lucci ?? 0;
+            // 客户端：2=金币不足，4=本地俱乐部信息须刷新；冷却和待审批通过后续查询告知。
+            int result = ClubStore.GetByNickname(nickname) != null ? 4 : lucci < ClubStore.CreateCost ? 2 : 0;
             using (OutPacket outPacket = new OutPacket("PrCheckCreateClubConditionPacket"))
             {
                 outPacket.WriteInt(result);

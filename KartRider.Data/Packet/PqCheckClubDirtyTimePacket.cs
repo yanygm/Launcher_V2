@@ -21,18 +21,23 @@ using System.Xml.Linq;
 namespace KartRider.Packet
 {
     /// <summary>处理 <see cref="PacketName.PqCheckClubDirtyTimePacket"/> 数据包。</summary>
-    internal sealed class PqCheckClubDirtyTimePacket : BuiltInPacketHandler
+    internal sealed class PqCheckClubDirtyTimePacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqCheckClubDirtyTimePacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
+            string nickname = session.Client.Nickname;
+            ClubInfo club = ClubStore.GetByNickname(nickname);
+            long revision = club?.DisplayRevision ?? 0;
             using (OutPacket outPacket = new OutPacket("PrCheckClubDirtyTimePacket"))
             {
-                outPacket.WriteLong(0);
+                outPacket.WriteLong(revision);
                 outPacket.WriteDateTime(DateTime.Now);
                 outPacket.WriteInt(0);
-                outPacket.WriteBytes(new byte[32]);
+                outPacket.WriteLong(revision);
+                outPacket.WriteLong(ClubStore.CanManage(club, nickname) ? club.WaitingRevision : 0);
+                outPacket.WriteBytes(new byte[16]);
                 session.Client.Send(outPacket);
             }
             return true;

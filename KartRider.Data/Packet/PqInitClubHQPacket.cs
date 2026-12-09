@@ -27,17 +27,15 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            int level = ClubStore.GetByNickname(session.Client.Nickname)?.Level ?? 0;
-            bool hasNextLevel = level is > 0 and < ClubStore.MaximumLevel;
+            string nickname = session.Client.Nickname;
+            ClubInfo club = ClubStore.GetByNickname(nickname);
             using (OutPacket outPacket = new OutPacket("PrInitClubHQPacket"))
             {
-                outPacket.WriteByte(hasNextLevel ? (byte)(level + 1) : (byte)0);
-                outPacket.WriteInt(hasNextLevel ? 50 : 0);
-                outPacket.WriteInt(hasNextLevel ? 300000 : 0);
-                outPacket.WriteInt(hasNextLevel ? 80 : 0);
-                outPacket.WriteInt(ClubStore.MemberLimitForLevel(ClubStore.MaximumLevel));
-                outPacket.WriteInt(10);
-                outPacket.WriteInt(hasNextLevel ? 0 : 2);
+                ClubPackets.WriteUpgradeConditions(outPacket, club, riderCenter: false);
+                outPacket.WriteUInt(ClubStore.RenameCost);
+                outPacket.WriteUInt(ClubStore.MarkChangeCost);
+                // 2 会禁用总部的升级、改名和徽章按钮；满级由下一等级为 0 表示。
+                outPacket.WriteInt(ClubStore.CanManage(club, nickname) ? 0 : 2);
                 session.Client.Send(outPacket);
             }
             return true;

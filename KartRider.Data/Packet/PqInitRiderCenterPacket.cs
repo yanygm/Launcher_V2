@@ -27,15 +27,12 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            int level = ClubStore.GetRiderCenterLevel(ClubStore.GetByNickname(session.Client.Nickname));
+            ClubInfo club = ClubStore.GetByNickname(session.Client.Nickname);
+            int level = ClubStore.GetRiderCenterLevel(club);
             bool hasNextLevel = level is > 0 and < ClubStore.MaximumLevel;
-            int nextLevel = hasNextLevel ? level + 1 : 0;
             using (OutPacket outPacket = new OutPacket("PrInitRiderCenterPacket"))
             {
-                outPacket.WriteByte((byte)nextLevel);
-                outPacket.WriteInt(level == 1 ? 50 : hasNextLevel ? ClubStore.MemberLimitForLevel(nextLevel) : 0);
-                outPacket.WriteUInt(level == 1 ? 300000u : hasNextLevel ? ClubStore.ActivityLimitForLevel(nextLevel) : 0);
-                outPacket.WriteInt(0);
+                ClubPackets.WriteUpgradeConditions(outPacket, club, riderCenter: true);
                 outPacket.WriteInt(hasNextLevel ? 0 : 2);
                 session.Client.Send(outPacket);
             }

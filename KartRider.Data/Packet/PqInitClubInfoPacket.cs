@@ -24,7 +24,7 @@ namespace KartRider.Packet
             using (OutPacket outPacket = new OutPacket("PrInitClubInfoPacket"))
             {
                 ClubPackets.WriteClubInfo(outPacket, club);
-                outPacket.WriteLong(0);
+                outPacket.WriteLong(club?.DisplayRevision ?? 0);
                 session.Client.Send(outPacket);
             }
             return true;

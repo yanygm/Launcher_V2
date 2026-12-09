@@ -35,7 +35,8 @@ namespace KartRider.Packet
                 foreach (ClubMember member in members) ClubPackets.WriteMember(outPacket, club, member);
                 outPacket.WriteInt(club?.Members.Count ?? 0);
                 ClubPackets.WriteMember(outPacket, club, ClubStore.GetMember(club, session.Client.Nickname));
-                outPacket.WriteBytes(new byte[12]);
+                outPacket.WriteInt(0);
+                outPacket.WriteLong(club?.DisplayRevision ?? 0);
                 session.Client.Send(outPacket);
             }
             return true;

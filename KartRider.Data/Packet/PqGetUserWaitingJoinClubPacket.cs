@@ -27,12 +27,12 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            // 无申请样本为 1 / 0 / 空串。每个玩家最多有一条待审批申请。
+            // 1 表示无申请；0 才会让客户端读取待审批俱乐部，并在创建前提示取消申请。
             var applied = ClubStore.GetAppliedClubs(session.Client.Nickname);
             ClubInfo club = applied.Count == 0 ? null : applied[0];
             using (OutPacket outPacket = new OutPacket("PrGetUserWaitingJoinClubPacket"))
             {
-                outPacket.WriteInt(1);
+                outPacket.WriteInt(club == null ? 1 : 0);
                 outPacket.WriteUInt(club?.Id ?? 0);
                 outPacket.WriteString(club?.Name ?? "");
                 session.Client.Send(outPacket);

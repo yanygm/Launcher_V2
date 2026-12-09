@@ -1,42 +1,39 @@
-using ExcData;
-using KartRider;
-using KartRider.Common.Network;
-using KartRider.Common.Utilities;
-using KartRider.IO.Packet;
-using KartRider.Logging;
-using KartRider_PacketName;
-using Profile;
-using RiderData;
-using System;
-using System.Collections.Generic;
-using System.Data.Common;
-using System.IO;
-using System.Linq;
-using System.Net;
 using System.Text;
-using System.Windows.Forms.Design;
-using System.Xml;
-using System.Xml.Linq;
+using KartRider.IO.Packet;
+using KartRider_PacketName;
 
 namespace KartRider.Packet
 {
-    /// <summary>处理 <see cref="PacketName.PqChangeClubNamePacket"/> 数据包。</summary>
     internal sealed class PqChangeClubNamePacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqChangeClubNamePacket;
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            inPacket.ReadString();                         // 旧名称
-            string newClubName = inPacket.ReadString();
-            ClubInfo club = ClubStore.Resolve(0, session.Client.Nickname);
-            bool ok = club != null && ClubStore.ChangeName(club.Id, session.Client.Nickname, newClubName);
-            using (OutPacket outPacket = new OutPacket("PrChangeClubNamePacket"))
+            string nickname = session.Client.Nickname;
+            ClubInfo club = ClubStore.GetByNickname(nickname);
+            ClubEditResult result = ClubEditResult.Unavailable;
+            if (club != null && TryReadName(inPacket, out string oldName) && TryReadName(inPacket, out string newName))
             {
-                outPacket.WriteString(ok ? newClubName : (club == null ? "" : club.Name));
-                outPacket.WriteInt(1000);
-                session.Client.Send(outPacket);
+                result = ClubStore.ChangeName(club.Id, nickname, oldName, newName);
+                club = ClubStore.Get(club.Id);
             }
+
+            using var reply = new OutPacket("PrChangeClubNamePacket");
+            reply.WriteString(club?.Name ?? "");
+            reply.WriteUInt(club?.Bank ?? 0);
+            reply.WriteInt((int)result);
+            session.Client.Send(reply);
+            return true;
+        }
+
+        private static bool TryReadName(InPacket packet, out string name)
+        {
+            name = "";
+            if (packet.Available < 4) return false;
+            int length = packet.ReadInt();
+            if (length < 0 || length > packet.Available / 2) return false;
+            name = Encoding.Unicode.GetString(packet.ReadBytes(length * 2));
             return true;
         }
     }

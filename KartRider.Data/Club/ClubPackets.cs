@@ -48,8 +48,9 @@ namespace KartRider
             packet.WriteString(member?.Nickname ?? "");
             packet.WriteUInt(GetRP(member?.Nickname));
             packet.WriteShort((short)(member?.Grade ?? 0));
-            packet.WriteInt(0);
+            // 客户端按「周活跃度、累计活跃度」读取两个连续的 uint32。
             packet.WriteUInt(member?.WeeklyActivity ?? 0);
+            packet.WriteUInt(member?.TotalActivity ?? 0);
             packet.WriteDateTime(member?.JoinDate ?? DateTime.MinValue);
             packet.WriteShort(-1);
             packet.WriteShort(0);
@@ -78,6 +79,28 @@ namespace KartRider
             packet.WriteUInt(club?.SpeedLosses ?? 0);
             packet.WriteUInt(club?.ItemWins ?? 0);
             packet.WriteUInt(club?.ItemLosses ?? 0);
+        }
+
+        internal static void WriteUpgradeConditions(OutPacket packet, ClubInfo club, bool riderCenter)
+        {
+            int level = riderCenter ? ClubStore.GetRiderCenterLevel(club) : club?.Level ?? 0;
+            bool hasNextLevel = level is > 0 and < ClubStore.MaximumLevel;
+            int nextLevel = hasNextLevel ? level + 1 : 0;
+            // 本服升级档位。预算以万金币计，活跃度用原始点数。
+            (uint budget, uint activity) = nextLevel switch
+            {
+                2 => (10u, 100_000u),
+                3 => (20u, 200_000u),
+                4 => (30u, 300_000u),
+                5 => (50u, 500_000u),
+                _ => (0u, 0u),
+            };
+
+            packet.WriteByte((byte)nextLevel);
+            // 客户端按预算（万金币）、活跃度、人数的顺序读取三个整数。
+            packet.WriteUInt(budget);
+            packet.WriteUInt(activity);
+            packet.WriteInt(hasNextLevel ? ClubStore.UpgradeRequiredMembers : 0);
         }
 
         internal static void WriteDonationHistory(OutPacket packet, ClubInfo club)

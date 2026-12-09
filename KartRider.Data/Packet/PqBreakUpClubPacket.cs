@@ -1,22 +1,6 @@
-using ExcData;
-using KartRider;
-using KartRider.Common.Network;
-using KartRider.Common.Utilities;
 using KartRider.IO.Packet;
 using KartRider.Logging;
 using KartRider_PacketName;
-using Profile;
-using RiderData;
-using System;
-using System.Collections.Generic;
-using System.Data.Common;
-using System.IO;
-using System.Linq;
-using System.Net;
-using System.Text;
-using System.Windows.Forms.Design;
-using System.Xml;
-using System.Xml.Linq;
 
 namespace KartRider.Packet
 {
@@ -27,18 +11,19 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            uint ClubID = inPacket.ReadUInt();
-            // IDA: PqBreakUpClubPacket = int + int
-            if (inPacket.Available >= 4) inPacket.ReadInt();
-            // 只有会长能解散，且只解散请求里指定的那一个俱乐部
-            bool ok = ClubStore.Dissolve(ClubID, session.Client.Nickname);
+            // 客户端先写操作码（0=解散，1=取消解散申请），再写俱乐部 ID。
+            bool complete = inPacket.Available >= 8;
+            int action = complete ? inPacket.ReadInt() : -1;
+            uint clubId = complete ? inPacket.ReadUInt() : 0;
+            bool ok = action == 0 && ClubStore.Dissolve(clubId, session.Client.Nickname);
             using (OutPacket outPacket = new OutPacket("PrBreakUpClubPacket"))
             {
-                outPacket.WriteInt(ok ? 0 : 1);
-                outPacket.WriteUInt(ClubID);
+                // 1 表示已提交解散申请，2 表示已取消申请；立即解散用 0。
+                outPacket.WriteInt(ok ? 0 : 3);
+                outPacket.WriteInt(0);
                 session.Client.Send(outPacket);
             }
-            Log.Info($"[Club] {session.Client.Nickname} 解散俱乐部 {ClubID}: {(ok ? "成功" : "失败")}");
+            Log.Info($"[Club] {session.Client.Nickname} 解散俱乐部 {clubId}，操作={action}: {(ok ? "成功" : "失败")}");
             return true;
         }
     }
