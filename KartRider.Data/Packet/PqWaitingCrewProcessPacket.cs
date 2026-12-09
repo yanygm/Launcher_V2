@@ -3,7 +3,7 @@ using KartRider_PacketName;
 
 namespace KartRider.Packet
 {
-    /// <summary>审批入会申请：请求 = int 俱乐部编号 + uint 用户编号 + int 结果（0 同意 / 1 拒绝）。</summary>
+    /// <summary>审批本俱乐部的入会申请：请求 = uint 用户编号 + int 操作（0 同意 / 1 拒绝）。</summary>
     internal sealed class PqWaitingCrewProcessPacket : ClubPacketHandler
     {
         public override PacketName TargetPacket => PacketName.PqWaitingCrewProcessPacket;

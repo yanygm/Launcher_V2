@@ -78,6 +78,8 @@ namespace KartRider
         AlreadyMember = 2,
         AlreadyApplied = 3,
         Full = 4,
+        WaitingFull = 5,
+        LeaveCooldown = 6,
     }
 
     internal enum ClubEditResult
@@ -111,6 +113,7 @@ namespace KartRider
         internal static readonly object Gate = new object();
         internal const uint CreateCost = 100000;
         internal const int MaximumLevel = 5;
+        internal const int WaitingCapacity = 50;
         // 俱乐部预算扣款的单位为万金币；显示和实际扣款共用该值。
         internal const uint RenameCost = 10;
         internal const uint MarkChangeCost = 10;
@@ -601,7 +604,7 @@ namespace KartRider
                 ClubInfo club = Get(clubId);
                 if (club == null) return ClubJoinResult.NotFound;
                 if (GetByNickname(nickname) != null) return ClubJoinResult.AlreadyMember;
-                if (HasLeaveCooldown(nickname)) return ClubJoinResult.AlreadyApplied;
+                if (HasLeaveCooldown(nickname)) return ClubJoinResult.LeaveCooldown;
                 foreach (ClubInfo other in Data.Clubs)
                 {
                     foreach (ClubMember waiting in other.Waiting)
@@ -612,8 +615,8 @@ namespace KartRider
                         }
                     }
                 }
-                if (club.Members.Count >= club.MaxMembers || (club.AutoJoin == 0 && club.Waiting.Count >= 50))
-                    return ClubJoinResult.Full;
+                if (club.Members.Count >= club.MaxMembers) return ClubJoinResult.Full;
+                if (club.AutoJoin == 0 && club.Waiting.Count >= WaitingCapacity) return ClubJoinResult.WaitingFull;
 
                 uint userNo = ClientManager.GetUserNO(nickname);
                 var member = new ClubMember

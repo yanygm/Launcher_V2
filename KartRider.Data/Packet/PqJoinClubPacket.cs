@@ -1,6 +1,5 @@
 using KartRider.IO.Packet;
 using KartRider_PacketName;
-using Profile;
 
 namespace KartRider.Packet
 {
@@ -16,6 +15,14 @@ namespace KartRider.Packet
             ClubJoinResult result = club == null
                 ? ClubJoinResult.NotFound
                 : ClubStore.Apply(clubId, session.Client.Nickname);
+            int clientResult = result switch
+            {
+                ClubJoinResult.Ok => club.AutoJoin == 0 ? 1 : 0,
+                ClubJoinResult.Full => 2,
+                ClubJoinResult.WaitingFull => 3,
+                ClubJoinResult.LeaveCooldown => 4,
+                _ => 6, // 客户端的通用加入失败提示。
+            };
 
             using (OutPacket outPacket = new OutPacket("PrJoinClubPacket"))
             {
@@ -23,7 +30,7 @@ namespace KartRider.Packet
                 outPacket.WriteString(club == null ? "" : club.Name);
                 outPacket.WriteByte((byte)(club?.Level ?? 0));
                 outPacket.WriteByte((byte)(club == null ? 0 : 1));
-                outPacket.WriteInt(result == ClubJoinResult.Ok ? 1 : 1 + (int)result);
+                outPacket.WriteInt(clientResult);
                 session.Client.Send(outPacket);
             }
             return true;

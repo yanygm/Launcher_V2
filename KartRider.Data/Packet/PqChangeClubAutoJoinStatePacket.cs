@@ -11,7 +11,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            // 请求：int 俱乐部编号 + byte 状态（兼容只有 byte 的旧客户端）
+            // 客户端发送一个状态字节；同时兼容带俱乐部编号的旧私服格式。
             int length = inPacket.Available;
             uint clubId = length == 5 ? inPacket.ReadUInt() : 0u;
             byte requested = length is 1 or 5 ? inPacket.ReadByte() : byte.MaxValue;
@@ -23,8 +23,9 @@ namespace KartRider.Packet
                 Log.Debug($"[Club] {nickname} 修改自动加入失败：俱乐部={club?.Id ?? clubId}，请求字节数={length}，保存状态={saved}");
             using (OutPacket outPacket = new OutPacket("PrChangeClubAutoJoinStatePacket"))
             {
-                outPacket.WriteInt(ok ? 0 : 1);
+                // 修改回包与查询回包顺序不同：先状态，再写结果。
                 outPacket.WriteByte(saved);
+                outPacket.WriteInt(ok ? 0 : 1);
                 session.Client.Send(outPacket);
             }
             return true;

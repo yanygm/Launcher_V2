@@ -1,22 +1,5 @@
-using ExcData;
-using KartRider;
-using KartRider.Common.Network;
-using KartRider.Common.Utilities;
 using KartRider.IO.Packet;
-using KartRider.Logging;
 using KartRider_PacketName;
-using Profile;
-using RiderData;
-using System;
-using System.Collections.Generic;
-using System.Data.Common;
-using System.IO;
-using System.Linq;
-using System.Net;
-using System.Text;
-using System.Windows.Forms.Design;
-using System.Xml;
-using System.Xml.Linq;
 
 namespace KartRider.Packet
 {
@@ -31,8 +14,9 @@ namespace KartRider.Packet
             {
                 uint clubId = inPacket.Available >= 4 ? inPacket.ReadUInt() : 0u;
                 ClubInfo club = ClubStore.Resolve(clubId, session.Client.Nickname);
-                outPacket.WriteInt(ClubStore.CanManage(club, session.Client.Nickname) ? club.Waiting.Count : 0);
-                outPacket.WriteInt(50);                    // 官服等待列表容量固定 50
+                // 目录在提交申请前查询人数上限，申请人也需要读到真实的待审批总数。
+                outPacket.WriteInt(club?.Waiting.Count ?? 0);
+                outPacket.WriteInt(ClubStore.WaitingCapacity);
                 session.Client.Send(outPacket);
             }
             return true;

@@ -21,15 +21,15 @@ namespace KartRider
             packet.WriteString(club?.Name ?? "");
             packet.WriteDateTime(club?.CreatedAt ?? DateTime.MinValue);
             packet.WriteByte((byte)(club?.Level ?? 0));
-            packet.WriteByte((byte)(club == null ? 0 : 1));
+            packet.WriteByte(club?.AutoJoin ?? 0);
             packet.WriteUInt(owner?.UserNo ?? 0);
             packet.WriteString(leader);
             packet.WriteInt(club?.Members.Count ?? 0);
             packet.WriteInt(club?.Waiting.Count ?? 0);
             packet.WriteUInt(club?.Bank ?? 0);
             packet.WriteByte((byte)ClubStore.GetRiderCenterLevel(club));
-            packet.WriteShort(-1);
-            packet.WriteShort(0);
+            // 解散预约时间；当前服务端执行立即解散，不保留预约。
+            packet.WriteDateTime(DateTime.MinValue);
             packet.WriteString(club?.Intro ?? "");
             packet.WriteInt(club?.Logo ?? 0);
             packet.WriteInt(club?.Line ?? 0);
