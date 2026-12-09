@@ -65,7 +65,7 @@ namespace KartRider.Packet
                     // 无俱乐部.log 中 48423 号俱乐部：这里的 25882600 与详情、
                     // 会馆的累计活跃度相同；前面的 200 是周活跃度。
                     outPacket.WriteByte(0);
-                    outPacket.WriteByte((byte)club.Level);
+                    outPacket.WriteByte((byte)ClubStore.GetRiderCenterLevel(club));
                     outPacket.WriteUInt(club.Activity);
                     outPacket.WriteByte(0);
                 }

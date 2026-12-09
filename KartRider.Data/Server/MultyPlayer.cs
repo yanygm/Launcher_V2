@@ -2932,6 +2932,8 @@ public static class MultyPlayer
             outPacket.WriteHexString("FF FF FF FF 00 00 00 00 00");
             BroadCast(room.RoomId, outPacket);
         }
+        // 多人对局统一走这里，且 SettleRoom 已保证每局只结算一次。
+        ClubStore.AddRaceActivity(members.OfType<Player>().Select(player => player.Nickname));
         return campaign;
     }
 

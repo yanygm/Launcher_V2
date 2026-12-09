@@ -1,5 +1,4 @@
 using KartRider.IO.Packet;
-using KartRider.Logging;
 using KartRider_PacketName;
 
 namespace KartRider.Packet
@@ -11,14 +10,10 @@ namespace KartRider.Packet
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
             byte targetLevel = inPacket.Available == 1 ? inPacket.ReadByte() : (byte)0;
-            // 客户端先查询 4 级，再申请升到 5 级。官服升级回包未知，先试回失败码和推定的原等级。
-            byte previousLevel = targetLevel is >= 2 and <= 5 ? (byte)(targetLevel - 1) : (byte)0;
-            const int probeResult = 1;
+            ClubStore.Upgrade(session.Client.Nickname, targetLevel, riderCenter: true);
             using var reply = new OutPacket("PrUpgradeRiderCenterPacket");
-            reply.WriteInt(probeResult);
-            reply.WriteByte(previousLevel);
+            reply.WriteByte(0);
             session.Client.Send(reply);
-            Log.Info($"[Club] {session.Client.Nickname} 车手中心升级试回：目标={targetLevel}，结果={probeResult}，推定当前等级={previousLevel}");
             return true;
         }
     }

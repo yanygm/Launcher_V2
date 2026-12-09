@@ -1,22 +1,6 @@
-using ExcData;
-using KartRider;
-using KartRider.Common.Network;
-using KartRider.Common.Utilities;
 using KartRider.IO.Packet;
 using KartRider.Logging;
 using KartRider_PacketName;
-using Profile;
-using RiderData;
-using System;
-using System.Collections.Generic;
-using System.Data.Common;
-using System.IO;
-using System.Linq;
-using System.Net;
-using System.Text;
-using System.Windows.Forms.Design;
-using System.Xml;
-using System.Xml.Linq;
 
 namespace KartRider.Packet
 {
@@ -37,7 +21,7 @@ namespace KartRider.Packet
             if (club == null)
             {
                 Log.Info($"[Club] {nickname} 创建俱乐部失败：{name}");
-                SendCreateResult(session, 0, line, 1, lucci);
+                SendCreateResult(session, 0, lucci, 1);
                 return true;
             }
 
@@ -45,19 +29,19 @@ namespace KartRider.Packet
             {
                 session.Client.Send(outPacket);
             }
-            SendCreateResult(session, club.Id, club.Line, 0, lucci);
+            SendCreateResult(session, club.Id, lucci, 0);
             Log.Info($"[Club] {nickname} 创建俱乐部 {club.Id} {club.Name}，扣费={ClubStore.CreateCost}，剩余Lucci={lucci}");
             return true;
         }
 
-        private static void SendCreateResult(SessionGroup session, uint clubId, int line, int result, uint lucci)
+        private static void SendCreateResult(SessionGroup session, uint clubId, uint lucci, int result)
         {
             using (OutPacket outPacket = new OutPacket("PrCreateClubPacket"))
             {
                 outPacket.WriteUInt(clubId);
-                outPacket.WriteInt(line);
-                outPacket.WriteInt(result);   // 0=成功，1=失败
-                outPacket.WriteUInt(lucci);   // 剩余金币，客户端据此刷新显示
+                // 客户端只读 3 个整数：第二个刷新金币，第三个决定是否创建成功。
+                outPacket.WriteUInt(lucci);
+                outPacket.WriteInt(result);
                 session.Client.Send(outPacket);
             }
         }

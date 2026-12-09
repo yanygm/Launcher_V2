@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using KartRider.Logging;
 using Profile;
 
@@ -40,17 +41,13 @@ namespace KartRider
         public int Line { get; set; }
         public DateTime CreatedAt { get; set; }
         public int Level { get; set; } = 1;
+        public int? RiderCenterLevel { get; set; }
         public int MaxMembers { get; set; } = 100;
-        /// <summary>
-        /// 列表包 v2 字段：活跃值上限（官服 level5=5000000、level1=1000000）。
-        /// v1 是周活跃度当前值，v2 是对应等级的活动上限，客户端用这二者画进度。
-        /// 不是 MaxMembers*10000 算出来的——官服 v0 恒为 500 时任何乘数都能"验证通过"，
-        /// 改成从 JSON 读取，外部可直接调整而不用改代码。
-        /// 注意：这与资金无关，真实俱乐部资金在 Bank 字段。
-        /// </summary>
+        /// <summary>目录和会馆使用的活跃度上限。读旧存档时保留原配置。</summary>
         public uint MaxActivity { get; set; } = 1000000;
         public uint Activity { get; set; }
         public uint WeeklyActivity { get; set; }
+        public DateOnly? ActivityWeek { get; set; }
         public uint Bank { get; set; }
         public byte AutoJoin { get; set; }
         public string AutoJoinChangedBy { get; set; } = "";
@@ -94,9 +91,11 @@ namespace KartRider
     {
         internal static readonly object Gate = new object();
         internal const uint CreateCost = 100000;
+        internal const int MaximumLevel = 5;
         private const uint DonationLucciPerUnit = 10000;
         private static ClubStoreData _data;
         private static string _snapshot = "";
+        private static Timer _weeklyActivityTimer;
         /// <summary>俱乐部 Id → 当前实际文件路径，改名/解散时用来定位并删除旧文件。</summary>
         private static readonly Dictionary<uint, string> _paths = new Dictionary<uint, string>();
 
@@ -106,7 +105,7 @@ namespace KartRider
             {
                 lock (Gate)
                 {
-                    RefreshIfNeeded();
+                    RefreshIfNeeded(GetActivityWeek(DateTimeOffset.UtcNow));
                     return _data;
                 }
             }
@@ -141,13 +140,58 @@ namespace KartRider
             return sep > 0 && uint.TryParse(fileName.Substring(0, sep), out _);
         }
 
-        private static void RefreshIfNeeded()
+        private static void RefreshIfNeeded(DateOnly week)
         {
             string signature = DirectorySignature();
             if (_data == null || signature != _snapshot)
             {
                 _data = Load();
                 _snapshot = DirectorySignature();
+            }
+            foreach (ClubInfo club in _data.Clubs)
+            {
+                if (club.ActivityWeek >= week) continue;
+
+                DateOnly? previous = club.ActivityWeek;
+                club.ActivityWeek = week;
+                club.WeeklyActivity = 0;
+                foreach (ClubMember member in club.Members) member.WeeklyActivity = 0;
+                if (!Save(club, invalidateOnFailure: false))
+                {
+                    // 本周读到的值仍应为零；保留旧周标记，下次有机会再写盘。
+                    club.ActivityWeek = previous;
+                }
+            }
+        }
+
+        internal static DateOnly GetActivityWeek(DateTimeOffset now)
+        {
+            DateOnly date = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).Date);
+            int daysSinceMonday = ((int)date.DayOfWeek + 6) % 7;
+            return date.AddDays(-daysSinceMonday);
+        }
+
+        internal static void StartWeeklyActivityReset()
+        {
+            lock (Gate)
+            {
+                _weeklyActivityTimer ??= new Timer(_ =>
+                {
+                    lock (Gate)
+                    {
+                        if (_weeklyActivityTimer != null)
+                            RefreshIfNeeded(GetActivityWeek(DateTimeOffset.UtcNow));
+                    }
+                }, null, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+            }
+        }
+
+        internal static void StopWeeklyActivityReset()
+        {
+            lock (Gate)
+            {
+                _weeklyActivityTimer?.Dispose();
+                _weeklyActivityTimer = null;
             }
         }
 
@@ -203,6 +247,8 @@ namespace KartRider
                         if (club.CreatedAt == default) club.CreatedAt = leader.JoinDate;
                     }
                     if (club.CreatedAt == default) club.CreatedAt = File.GetCreationTime(file);
+                    // 旧存档没有周标记，以最后写入所属周保留当周数据，跨周再清零。
+                    club.ActivityWeek ??= GetActivityWeek(File.GetLastWriteTimeUtc(file));
                     data.Clubs.Add(club);
                     _paths[fileId] = file;
                     if (fileId >= data.NextId && fileId < uint.MaxValue) data.NextId = fileId + 1;
@@ -218,7 +264,7 @@ namespace KartRider
         private static bool SameName(string left, string right) =>
             string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
-        private static bool Save(ClubInfo club)
+        private static bool Save(ClubInfo club, bool invalidateOnFailure = true)
         {
             try
             {
@@ -234,7 +280,7 @@ namespace KartRider
             catch (Exception ex)
             {
                 Log.Error($"[ClubStore] 写入失败 {club.Id}: {ex.Message}");
-                Invalidate();
+                if (invalidateOnFailure) Invalidate();
                 return false;
             }
         }
@@ -452,6 +498,11 @@ namespace KartRider
                     Line = line,
                     Leader = nickname,
                     CreatedAt = DateTime.Now,
+                    ActivityWeek = GetActivityWeek(DateTimeOffset.UtcNow),
+                    Level = MaximumLevel,
+                    RiderCenterLevel = MaximumLevel,
+                    MaxMembers = MemberLimitForLevel(MaximumLevel),
+                    MaxActivity = ActivityLimitForLevel(MaximumLevel),
                 };
                 club.Members.Add(new ClubMember
                 {
@@ -670,6 +721,56 @@ namespace KartRider
             }
         }
 
+        // 国服客户端 clubHouse/stage_stringBag.xml 的 riderCenter_crew1~5。
+        internal static int MemberLimitForLevel(int level) => level switch
+        {
+            2 => 150,
+            3 => 200,
+            4 => 300,
+            5 => 500,
+            _ => 100,
+        };
+
+        // 官服 1、4、5 级对应 100、300、500 万；按相同比例设置 2、3 级。
+        internal static uint ActivityLimitForLevel(int level) => (uint)MemberLimitForLevel(level) * 10000;
+
+        internal static int GetRiderCenterLevel(ClubInfo club)
+        {
+            if (club == null) return 0;
+            if (club.RiderCenterLevel.HasValue) return club.RiderCenterLevel.Value;
+            // 旧存档未区分总部和车手中心。已满级且容量为 500 的档案按满级展示。
+            return club.Level == MaximumLevel && club.MaxMembers >= MemberLimitForLevel(MaximumLevel)
+                ? MaximumLevel : Math.Clamp(club.Level, 1, 4);
+        }
+
+        internal static void Upgrade(string nickname, byte targetLevel, bool riderCenter)
+        {
+            lock (Gate)
+            {
+                if (targetLevel < 2 || targetLevel > MaximumLevel) return;
+                ClubInfo club = GetByNickname(nickname);
+                if (!IsLeader(club, nickname)) return;
+
+                int currentRiderCenterLevel = GetRiderCenterLevel(club);
+                int currentLevel = riderCenter ? currentRiderCenterLevel : club.Level;
+                if (targetLevel <= currentLevel) return;
+
+                if (riderCenter)
+                {
+                    club.RiderCenterLevel = targetLevel;
+                    club.MaxMembers = MemberLimitForLevel(targetLevel);
+                    club.MaxActivity = ActivityLimitForLevel(targetLevel);
+                }
+                else
+                {
+                    club.RiderCenterLevel = currentRiderCenterLevel;
+                    club.Level = targetLevel;
+                }
+                if (Save(club))
+                    Log.Info($"[Club] {nickname} 升级俱乐部 {club.Id} 的{(riderCenter ? "车手中心" : "总部")}：{currentLevel} → {targetLevel}");
+            }
+        }
+
         public static bool ChangeName(uint clubId, string nickname, string newName)
         {
             newName = newName?.Trim();
@@ -714,6 +815,49 @@ namespace KartRider
                 return true;
             }
         }
+
+        internal static void AddRaceActivity(IEnumerable<string> participants)
+        {
+            var names = participants.Where(nickname => !string.IsNullOrEmpty(nickname))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (names.Count == 0) return;
+
+            lock (Gate)
+            {
+                DateOnly week = GetActivityWeek(DateTimeOffset.UtcNow);
+                RefreshIfNeeded(week);
+                bool writeFailed = false;
+                foreach (ClubInfo club in _data.Clubs)
+                {
+                    uint total = 0;
+                    foreach (ClubMember member in club.Members)
+                    {
+                        if (!names.Remove(member.Nickname)) continue;
+                        uint amount = (uint)Random.Shared.Next(500, 1001);
+                        member.WeeklyActivity = AddActivity(member.WeeklyActivity, amount);
+                        member.TotalActivity = AddActivity(member.TotalActivity, amount);
+                        total += amount;
+                    }
+                    if (total != 0)
+                    {
+                        // 若前面的周重置写盘失败，这次保存会同时写入新周标记和本局增量。
+                        club.ActivityWeek ??= week;
+                        if (club.ActivityWeek < week) club.ActivityWeek = week;
+                        club.WeeklyActivity = AddActivity(club.WeeklyActivity, total);
+                        club.Activity = AddActivity(club.Activity, total);
+                        if (Save(club, invalidateOnFailure: false))
+                            Log.Debug($"[Club] 俱乐部 {club.Id} 本局活跃度 +{total}");
+                        else
+                            writeFailed = true;
+                    }
+                    if (names.Count == 0) break;
+                }
+                if (writeFailed) Invalidate();
+            }
+        }
+
+        private static uint AddActivity(uint current, uint amount) =>
+            (uint)Math.Min((ulong)current + amount, uint.MaxValue);
 
         public static int Donate(string nickname, uint units, out ClubInfo club, out uint remaining)
         {

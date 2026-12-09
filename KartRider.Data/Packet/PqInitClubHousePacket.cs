@@ -32,7 +32,7 @@ namespace KartRider.Packet
             {
                 outPacket.WriteString(club == null ? "" : club.Name);
                 outPacket.WriteByte((byte)(club?.Level ?? 0));
-                outPacket.WriteByte((byte)Math.Min(4, club?.Level ?? 0));
+                outPacket.WriteByte((byte)ClubStore.GetRiderCenterLevel(club));
                 outPacket.WriteInt(club?.Members.Count ?? 0);
                 outPacket.WriteInt(club?.MaxMembers ?? 0);
                 outPacket.WriteUInt(club?.Activity ?? 0);

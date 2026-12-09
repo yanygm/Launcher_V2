@@ -74,6 +74,7 @@ namespace KartRider
             HeartbeatMonitor.Start();
             // 房间一致性巡检：兜底清理残留槽位与空房
             RoomConsistencyWatcher.Start();
+            ClubStore.StartWeeklyActivityReset();
         }
 
         /// <summary>
@@ -97,6 +98,7 @@ namespace KartRider
             // 停止心跳/掉线检测监控
             HeartbeatMonitor.Stop();
             RoomConsistencyWatcher.Stop();
+            ClubStore.StopWeeklyActivityReset();
 
             Log.Info("[RouterListener] 所有服务已停止");
         }

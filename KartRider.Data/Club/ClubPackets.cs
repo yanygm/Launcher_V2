@@ -27,7 +27,7 @@ namespace KartRider
             packet.WriteInt(club?.Members.Count ?? 0);
             packet.WriteInt(club?.Waiting.Count ?? 0);
             packet.WriteUInt(club?.Bank ?? 0);
-            packet.WriteByte((byte)Math.Min(4, club?.Level ?? 0));
+            packet.WriteByte((byte)ClubStore.GetRiderCenterLevel(club));
             packet.WriteShort(-1);
             packet.WriteShort(0);
             packet.WriteString(club?.Intro ?? "");
