@@ -104,14 +104,14 @@ public class GameRoom
     /// </summary>
     public int FlagRegulationTotal { get; set; }
 
-    /// <summary>夺旗赛/死斗 每个玩家的个人积分（夺旗数或击杀分）。</summary>
+    /// <summary>夺旗赛的个人积分，或团队死斗的个人坠落次数。</summary>
     public ConcurrentDictionary<int, int> ModeScores { get; } = new();
 
-    /// <summary>死斗红队（1）/蓝队（2）的阵营积分。</summary>
+    /// <summary>死斗红队（1）/蓝队（2）的阵营积分，各为对方的坠落次数。</summary>
     public int DeathMatchRedScore { get; set; }
     public int DeathMatchBlueScore { get; set; }
 
-    /// <summary>死斗比分广播序号（GameDeathMatchSetScorePacket 第一个 int）。</summary>
+    /// <summary>旧的个人死斗分支使用的比分序号。</summary>
     public int DeathMatchSequence { get; set; }
 
     /// <summary>正赛计时器是否已布置（每个房间每局一次）。</summary>

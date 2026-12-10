@@ -658,9 +658,65 @@ public static class MultyPlayer
         }
     }
 
+    /// <summary>正赛结束前多久发 GameControl(13) 倒计时（官服是最后 10 秒）。</summary>
+    internal const int CountdownLeadMs = 10_000;
+
+    /// <summary>
+    /// 官服 GameControlPacket **state=13**（终场倒计时）的固定负载，113 字节。
+    ///
+    /// 抓包（死斗 8 人局）：官服 state=13 / 3 / 4 都是 **125 字节**，结构为
+    ///   [4B pid][int state][113B 负载][4B checksum]
+    /// 其中 state=13 与 state=3/4 的负载**完全不同**（前者残留 "unEnchan"/"totalCount"，
+    /// 后者是 "pireDy"/"engineItemId"），说明官服为倒计时单独存了一份模板。
+    ///
+    /// 保留用于原有夺旗倒计时；团队死斗使用本局实时刻度构造控制包。
+    /// </summary>
+    static readonly byte[] ControlCountdownPayload =
+    {
+        0x6D, 0x64, 0x00, 0x00, 0x00, 0x69, 0x00, 0x6E, 0x00, 0x47, 0x9D, 0xC7, 0x84,
+        0x6E, 0x00, 0x63, 0x00, 0x68, 0x00, 0x61, 0x00, 0x6E, 0x43, 0x00, 0x6F, 0x00,
+        0x75, 0x00, 0x6E, 0x00, 0x74, 0x00, 0x00, 0x00, 0x75, 0x00, 0x6E, 0x00, 0x45,
+        0x00, 0x6E, 0x00, 0x63, 0x00, 0x68, 0x00, 0x61, 0x00, 0x6E, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x6F, 0x00, 0x75, 0x00, 0x6E, 0x00, 0x74, 0x00, 0x00, 0x00, 0x74,
+        0x00, 0x6F, 0x00, 0x74, 0x00, 0x61, 0x00, 0x6C, 0x00, 0x43, 0x00, 0x6F, 0x00,
+        0x75, 0x00, 0x6E, 0x00, 0x74, 0x00, 0x00, 0x00, 0x65, 0x00, 0x6E, 0x00, 0x74,
+        0x00, 0x43, 0x00, 0x6F, 0x00, 0x75, 0x00, 0x6E, 0x00, 0x74, 0x00, 0x00, 0x00,
+        0x75, 0x00, 0x72, 0x00, 0x89, 0x7C, 0x70, 0x89, 0xBA
+    };
+
+    /// <summary>
+    /// 按官服形状发 GameControlPacket：`[pid][int state][113B 模板][checksum]` = 125 字节。
+    /// 目前只用于 state=13（倒计时）。
+    /// </summary>
+    internal static void SendControlFixed(GameRoom room, uint state, uint tick, byte[] payload)
+    {
+        if (room == null || payload == null)
+        {
+            return;
+        }
+        using (OutPacket oPacket = new OutPacket("GameControlPacket"))
+        {
+            oPacket.WriteUInt(state);
+            oPacket.WriteBytes(payload);
+            BroadCast(room.RoomId, oPacket);
+        }
+    }
+
+    static void SendDeathMatchControl(GameRoom room, uint state, uint tick)
+    {
+        using var packet = new OutPacket("GameControlPacket");
+        packet.WriteUInt(state);
+        packet.WriteUInt(tick); // 原有短包的刻度字段（包头起 +8）。
+        packet.WriteBytes(new byte[5]);
+        packet.WriteUInt(tick); // 死斗长包样本中按赛事时序变化的刻度（包头起 +17）。
+        packet.WriteBytes(new byte[100]);
+        BroadCast(room.RoomId, packet);
+    }
+
     /// <summary>
     /// 夺旗赛/死斗没有冲线，正赛时长由服务端计时：
     /// 到时下发 GameControl(3)，客户端回包后走原有结算流程。
+    /// 结束前 <see cref="CountdownLeadMs"/> 毫秒补发一条 GameControl(13)，让客户端显示 10→0 倒计时。
     /// </summary>
     internal static void ArmModeDeadline(GameRoom room, int epoch)
     {
@@ -677,7 +733,35 @@ public static class MultyPlayer
         {
             try
             {
-                await Task.Delay(duration + 3000).ConfigureAwait(false);
+                // 时间基准（实测校准 2026-12-09 23:48）：
+                //   客户端的总计时不是从收到 state=1 起算，而是从**加载完成**（约 +2~3 秒）起算，
+                //   所以服务端的结束时刻要落在 state=1 + 3000 + duration：
+                //     state=1 → +3000 加载 → 客户端开始计正赛时长
+                //   倒计时则再提前 CountdownLeadMs：先等 duration+3000-CountdownLeadMs，发 state=13，
+                //   再过 CountdownLeadMs 结束。两段之和 = duration + 3000，与客户端计时对齐。
+                if (duration > CountdownLeadMs)
+                {
+                    await Task.Delay(duration + 3000 - CountdownLeadMs).ConfigureAwait(false);
+                    if (Volatile.Read(ref room.RaceEpoch) == epoch
+                        && room.Started && !room.SettleTriggered && room.EndTicks == 0)
+                    {
+                        if (room.GameType == GameModes.DeathMatchTeam)
+                        {
+                            // 与终场 state=3 使用相同提前量，两个刻度约相差最后的 10 秒。
+                            SendDeathMatchControl(room, 13, ConvertTick() + 3000);
+                        }
+                        else
+                        {
+                            SendControlFixed(room, 13, ConvertTick() + CountdownLeadMs, ControlCountdownPayload);
+                        }
+                        Log.Info($"[Mode] 房间 {room.RoomId} {GameModes.Name(room.GameType)} 剩余 {CountdownLeadMs / 1000} 秒，下发 GameControl(13) 倒计时");
+                    }
+                    await Task.Delay(CountdownLeadMs).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.Delay(duration + 3000).ConfigureAwait(false);
+                }
             }
             catch
             {
@@ -739,8 +823,13 @@ public static class MultyPlayer
                 room.FlagRegulationTotal = room.RedFlagScore + room.BlueFlagScore;
             }
             room.EndTicks = ConvertTick() + 3000;
-            using (OutPacket oPacket = new OutPacket("GameControlPacket"))
+            if (room.GameType == GameModes.DeathMatchTeam)
             {
+                SendDeathMatchControl(room, 3, room.EndTicks);
+            }
+            else
+            {
+                using var oPacket = new OutPacket("GameControlPacket");
                 oPacket.WriteInt(3);
                 oPacket.WriteUInt(room.EndTicks);
                 BroadCast(room.RoomId, oPacket);
@@ -830,12 +919,13 @@ public static class MultyPlayer
 
         bool scoreMode = GameModes.IsScoreMode(room.GameType);
         bool teamFlag = GameModes.IsTeamFlagMode(room.GameType);
+        bool deathMatch = room.GameType == GameModes.DeathMatchTeam;
         var menbers = room.SnapshotMembers ?? room._IDs; // 优先用结束瞬间快照
         var timeData = new Dictionary<int, uint>(room.TimeData);
         room.SnapshotMembers = null; // 用后清除
 
         int startedPlayerCount = room.StartedPlayerCount;
-        uint settleTick = room.EndTicks + (GameModes.IsChallenger(room.GameType) ? 3000u : 6000u);
+        uint settleTick = room.EndTicks + (deathMatch || GameModes.IsChallenger(room.GameType) ? 3000u : 6000u);
         int retryRoomId = room.RoomId;
         byte retryMode = room.ModeByte;
 
@@ -882,8 +972,13 @@ public static class MultyPlayer
             GameResultPacket(room, menbers, timeData, startedPlayerCount);
         }
 
-        using (OutPacket outPacket = new OutPacket("GameControlPacket"))
+        if (deathMatch)
         {
+            SendDeathMatchControl(room, 4, settleTick);
+        }
+        else
+        {
+            using var outPacket = new OutPacket("GameControlPacket");
             outPacket.WriteInt(4);
             outPacket.WriteUInt(settleTick);
             BroadCast(retryRoomId, outPacket);
@@ -2525,8 +2620,7 @@ public static class MultyPlayer
     }
 
     /// <summary>
-    /// 积分制模式的名次：胜队优先 → 个人积分降序 → 格子顺序。
-    /// 客户端的名次/颁奖界面直接读该名次，因此必须与阵营比分一致。
+    /// 夺旗赛胜队优先，再按个人积分降序；团队死斗按个人坠落次数升序，同分同名次。
     /// </summary>
     static Dictionary<int, int> BuildModeRanking(GameRoom room, RoomMember[] members)
     {
@@ -2543,8 +2637,8 @@ public static class MultyPlayer
             }
         }
 
-        bool teamScored = GameModes.IsTeamFlagMode(room.GameType)
-            || room.GameType == GameModes.DeathMatchTeam;
+        bool deathMatch = room.GameType == GameModes.DeathMatchTeam;
+        bool teamScored = GameModes.IsTeamFlagMode(room.GameType);
         byte winningTeam = WinnerTeam(room);
         list.Sort((left, right) =>
         {
@@ -2559,15 +2653,20 @@ public static class MultyPlayer
             }
             if (left.Score != right.Score)
             {
-                return right.Score - left.Score;
+                return deathMatch ? left.Score.CompareTo(right.Score) : right.Score.CompareTo(left.Score);
             }
             return left.Slot - right.Slot;
         });
 
         var ranking = new Dictionary<int, int>();
+        int rank = 0;
         for (int i = 0; i < list.Count; i++)
         {
-            ranking[list[i].Id] = i;
+            if (!deathMatch || i == 0 || list[i].Score != list[i - 1].Score)
+            {
+                rank = i;
+            }
+            ranking[list[i].Id] = rank;
         }
         return ranking;
     }
@@ -2695,9 +2794,12 @@ public static class MultyPlayer
 
         using (OutPacket outPacket = new OutPacket("GameNextStagePacket"))
         {
-            outPacket.WriteByte(room.ModeByte);
-            outPacket.WriteInt();
-            outPacket.WriteInt();
+            // 官服抓包（死斗）：17 字节 = [4B pid][int 模式号][5 字节 0][4B checksum]
+            //   65 07 91 48 | 3A 00 00 00 | 00 00 00 00 00 | 6C 31 E7 25
+            // 原来写的是 WriteByte(模式) + 两个 WriteInt()：同样 9 字节 body，但模式号只占 1 字节，
+            // 后面整体错位 3 字节，客户端按 [int mode] 读会拿到垃圾值并越界。
+            outPacket.WriteInt(room.ModeByte);
+            outPacket.WriteBytes(new byte[5]);
             BroadCast(room.RoomId, outPacket);
         }
 
@@ -2723,7 +2825,7 @@ public static class MultyPlayer
         }
         else if (scoreMode)
         {
-            // 夺旗赛/死斗：胜方按阵营积分判定；平局沿用“第一名所在队”
+            // 团队夺旗按夺旗数、团队死斗按对方坠落数判胜；平局沿用第一名所在队。
             byte winner = WinnerTeam(room);
             winnerTeam = winner != 0 ? winner : firstTeam;
         }
@@ -2767,8 +2869,10 @@ public static class MultyPlayer
                     // 挑战赛与个人混战：结算界面的车不走这个字段（官服 8 条全是 0xFFFF）
                     // 夺旗赛（个人/组队）：人是「步行」状态、没有车，官服这里恒写 0xFFFF；
                     // 写 0 时客户端按 kart id 0 去取模型，取不到 → 结算界面连角色模型都不显示。
+                    // 死斗（2026-12-10 实机）：官服同样是 0xFFFF；写 Set_Kart（没装备车时是 0）会让
+                    // 结算界面不渲染角色，改 FFFF 后整张结算界面正常显示。
                     ushort resultKartId = (challenger || GameModes.IsCrossover(room.GameType)
-                        || GameModes.IsFlagMode(room.GameType))
+                        || GameModes.IsFlagMode(room.GameType) || GameModes.IsDeathMatch(room.GameType))
                         ? (ushort)0xFFFF : p4Config.RiderItem.Set_Kart;
                     if (!challenger && room.IsRpRoom && room.RpKarts.TryGetValue(p4.Nickname, out var rpResult))
                     {
@@ -2823,9 +2927,8 @@ public static class MultyPlayer
                     }
                     outPacket.WriteBytes(new byte[29]);
 
-                    // 计分模式（夺旗/组队死斗）的 TP 列写个人积分；个人夺旗没有阵营，team 写 0。
-                    // 计分模式（夺旗/组队死斗）的 TP 列写个人积分；个人夺旗没有阵营，team 写 0。
-                    // 组队夺旗的 ModeScore = 该玩家本局夺旗次数（GameFlagRequestAddScorePacket 每次 +1），照常显示。
+                    // TP 字段：团队死斗写个人坠落次数，组队夺旗写个人夺旗次数。
+                    // 个人夺旗的 team 为 0。
                     if (room.IsTeamMode || scoreMode || challenger)
                     {
                         outPacket.WriteInt(scoreMode ? room.ModeScore(p4.ID) : playerPoint);
@@ -2866,7 +2969,19 @@ public static class MultyPlayer
                     outPacket.WriteBytes(new byte[37]);
                     ClubInfo p4Club = ClubStore.GetByNickname(p4.Nickname);
                     outPacket.WriteInt(p4Club == null ? 0 : p4Club.Logo);
-                    outPacket.WriteBytes(new byte[39]);
+                    if (room.GameType == GameModes.DeathMatchTeam)
+                    {
+                        // 死斗.log 的每条 217 字节玩家记录：+188 坠落数，+192 红队得分，+196 蓝队得分。
+                        outPacket.WriteBytes(new byte[10]);
+                        outPacket.WriteInt(playerPoint);
+                        outPacket.WriteInt(room.DeathMatchRedScore);
+                        outPacket.WriteInt(room.DeathMatchBlueScore);
+                        outPacket.WriteBytes(new byte[17]);
+                    }
+                    else
+                    {
+                        outPacket.WriteBytes(new byte[39]);
+                    }
                 }
             }
 
@@ -2923,6 +3038,14 @@ public static class MultyPlayer
                 outPacket.WriteByte(campaign.TailFlag);
                 outPacket.WriteByte(campaign.Final ? (byte)1 : (byte)0);
                 outPacket.WriteByte(campaign.TailRound);
+                outPacket.WriteBytes(new byte[31]);
+            }
+            else if (room.GameType == GameModes.DeathMatchTeam)
+            {
+                // 死斗.log 的 00 01 28：第三字节暂按两队总坠落数解释。
+                outPacket.WriteByte(0);
+                outPacket.WriteByte(1);
+                outPacket.WriteByte((byte)Math.Min(byte.MaxValue, (long)room.DeathMatchRedScore + room.DeathMatchBlueScore));
                 outPacket.WriteBytes(new byte[31]);
             }
             else

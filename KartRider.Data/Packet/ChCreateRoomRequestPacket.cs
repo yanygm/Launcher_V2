@@ -218,6 +218,19 @@ namespace KartRider.Packet
                 GameType = GameModes.CrossoverIndi;
                 Log.Info($"[混战] 房间 {RoomId} 按房名创建为「个人混战」（模式 70，原频道模式 {rawGameType}，房名={RoomName}）");
             }
+            // 房名含「死斗模式」：组队道具(4) 房改建成死斗（模式 58）。
+            // 客户端只实现了团队死斗（stageClassNameList 里只有 DeathMatchTeamGameStage，
+            // 没有 DeathMatchIndi*），所以这里只映射 58，不给 57 留分支。
+            // 频道建议选组队道具：4v4 队伍布局、道具箱、AI 都是现成的。
+            // 模式 58 已在 GameModes.IsDeathMatch 白名单里，下面的 WireGameType 会自动原样下发。
+            // 注意「死」是和谐字：客户端会把玩家输入的「死斗模式」替换成「*斗模式」，
+            // 服务端收到的可能是带星号的版本，所以两种写法都要认。
+            else if (RoomName != null && GameType == 4
+                     && (RoomName.Contains("死斗模式") || RoomName.Contains("*斗模式")))
+            {
+                GameType = GameModes.DeathMatchTeam;
+                Log.Info($"[死斗] 房间 {RoomId} 按房名创建为「死斗(团队)」（模式 58，原频道模式 {rawGameType}，房名={RoomName}）");
+            }
 
             // 客户端在 RP 频道建房时会直接带模式 30（channel.xml: bokbulbokSpeedTeamInfinit）
             if (GameModes.IsRpMode(GameType))

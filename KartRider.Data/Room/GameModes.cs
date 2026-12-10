@@ -10,9 +10,10 @@ namespace KartRider;
 ///   57 - 死斗（个人）
 ///   58 - 死斗（团队）
 ///
-/// 夺旗赛/死斗不是按冲线名次结算，而是按阵营积分结算：
+/// 夺旗赛和团队死斗按模式积分结算，没有冲线名次：
 ///   - 夺旗赛：GameFlagRequestAddScorePacket(byte team) → GameFlagSetScorePacket(uint red, uint blue)
-///   - 死斗：  GameDeathMatchRequestAddScorePacket(byte team) → GameDeathMatchSetScorePacket(int seq, int team, int score)
+///   - 团队死斗：GameDeathMatchRequestAddScorePacket(byte 坠落方阵营)
+///              → GameDeathMatchSetScorePacket(int 红队得分, int 蓝队得分, int 坠落玩家ID)
 ///   - 组队加速槽：GameTeamBoosterRequestAddGaugePacket(byte team, float value) → GameTeamBoosterSetGaugePacket(byte team, float gauge)
 ///
 /// 抓包实测的正赛时长：夺旗赛 180000ms、死斗 150000ms（结算包里的 time 字段）。
