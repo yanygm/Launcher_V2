@@ -14,6 +14,7 @@ namespace KartRider
         }
 
         public int TimeAttackStartTicks = 0;
+        internal RandomTrack.Rotation TimeAttackTrackRotation { get; } = new();
         public int SendPlaneCount = 6;
         public int TotalSendPlaneCount = 6;
         public byte PlaneCheck1 = 0;

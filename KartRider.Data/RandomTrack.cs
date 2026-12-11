@@ -241,11 +241,6 @@ namespace KartRider
             }
         }
 
-        // 每个 Nickname 独立记录已使用的随机 track
-        private static Dictionary<string, HashSet<uint>> _usedTracks = new Dictionary<string, HashSet<uint>>();
-        // 记录每个 Nickname 上一次使用的 Track，用于检测 Track 是否改变
-        private static Dictionary<string, uint> _lastTrack = new Dictionary<string, uint>();
-
         public static string GetTrackName(uint trackId)
         {
             if (RandomName.ContainsKey(trackId))
@@ -329,7 +324,75 @@ namespace KartRider
             return (double)lcsLength / Math.Max(m, n);
         }
 
-        public static uint GetRandomTrack(SessionGroup Parent, string usedTracksName, byte GameType, uint Track, bool ai = false, string forceGameType = null, bool requireAiPath = false, bool excludeCrazy = false, bool speedOnly = false)
+        private static readonly Dictionary<byte, string> RandomGameTypes = new()
+        {
+            [0] = "speed",
+            [1] = "item",
+        };
+
+        private static readonly Dictionary<uint, (string Default, string Item)> RandomTrackSets = new()
+        {
+            [0] = ("all", null),
+            [1] = ("clubSpeed", "clubItem"),
+            [3] = ("hot1", null),
+            [4] = ("hot2", null),
+            [5] = ("hot3", null),
+            [6] = ("hot4", null),
+            [7] = ("hot5", null),
+            [8] = ("new", null),
+            [23] = ("crazy", null),
+            [30] = ("reverse", null),
+            [40] = ("speedAll", null),
+        };
+
+        internal sealed class TrackCycle
+        {
+            private readonly HashSet<uint> _used = new();
+            private uint _lastTrack;
+
+            public uint Pick(List<uint> pool)
+            {
+                var remaining = pool.Where(track => !_used.Contains(track)).ToList();
+                if (remaining.Count == 0)
+                {
+                    _used.Clear();
+                    remaining.AddRange(pool);
+                }
+                // 池里有多张图时，下一轮首张避开上一轮末张。
+                if (remaining.Count > 1) remaining.Remove(_lastTrack);
+                return remaining[Random.Shared.Next(remaining.Count)];
+            }
+
+            public void MarkPlayed(uint track)
+            {
+                _used.Add(track);
+                _lastTrack = track;
+            }
+        }
+
+        // 每个房间或计时会话单独持有；不同随机池各自保留抽图进度。
+        internal sealed class Rotation
+        {
+            private readonly Dictionary<(string GameType, string TrackSet, bool Ai), TrackCycle> _cycles = new();
+
+            public uint Next((string GameType, string TrackSet, bool Ai) key, List<uint> pool)
+            {
+                lock (_cycles)
+                {
+                    if (!_cycles.TryGetValue(key, out var cycle))
+                    {
+                        cycle = new TrackCycle();
+                        _cycles.Add(key, cycle);
+                    }
+
+                    uint selected = cycle.Pick(pool);
+                    cycle.MarkPlayed(selected);
+                    return selected;
+                }
+            }
+        }
+
+        internal static uint GetRandomTrack(Rotation rotation, byte gameTypeCode, uint track, bool ai = false, string forceGameType = null, bool requireAiPath = false, bool excludeCrazy = false, bool speedOnly = false)
         {
             // 如果 TrackList 为空，直接返回默认 Track 的 hash，避免返回无效值
             if (TrackList == null || TrackList.Count == 0)
@@ -342,312 +405,73 @@ namespace KartRider
             // 否则客户端加载地图时找不到模式需要的对象会闪退。
             if (!string.IsNullOrEmpty(forceGameType))
             {
-                return GetModeTrack(Parent, usedTracksName, Track, forceGameType, requireAiPath, excludeCrazy);
+                return GetModeTrack(rotation, track, forceGameType, requireAiPath, excludeCrazy);
             }
 
-            string RandomTrackGameType = "speed";
-            string RandomTrackSetRandomTrack = "all";
-
-            // 检测 Track 是否改变，改变则清除该 Nickname 的记录
-            if (_lastTrack.TryGetValue(usedTracksName, out uint lastTrack) && lastTrack != Track)
+            string gameType = RandomGameTypes.GetValueOrDefault(gameTypeCode, "speed");
+            if (!RandomTrackSets.TryGetValue(track, out var trackSet))
             {
-                _usedTracks.Remove(usedTracksName);
-            }
-            _lastTrack[usedTracksName] = Track;
+                if (TrackList.ContainsKey(track)) return track;
 
-            // 获取或初始化该 Nickname 的已使用记录
-            if (!_usedTracks.ContainsKey(usedTracksName))
+                Log.Info($"[RandomTrack] Warning: 未识别的随机模式 {track}，按全部随机处理");
+                trackSet = RandomTrackSets[0];
+            }
+
+            string setName = gameType == "item" ? trackSet.Item ?? trackSet.Default : trackSet.Default;
+            List<uint> pool = setName switch
             {
-                _usedTracks[usedTracksName] = new HashSet<uint>();
-            }
-            var usedTracks = _usedTracks[usedTracksName];
+                "all" => GetAllTracks(gameType, ai, speedOnly, excludeCrazy),
+                "speedAll" => GetSpeedTracks(ai),
+                _ => GetConfiguredTracks(gameType, setName, ai),
+            };
+            if (pool.Count > 0) return rotation.Next((gameType, setName, ai), pool);
 
-            if (GameType == 0)
-            {
-                RandomTrackGameType = "speed";
-            }
-            else if (GameType == 1)
-            {
-                RandomTrackGameType = "item";
-            }
-
-            if (Track == 0)
-            {
-                RandomTrackSetRandomTrack = "all";
-            }
-            else if (Track == 1)
-            {
-                // 道具赛的"专业"集合叫 clubItem，竞速才叫 clubSpeed
-                RandomTrackSetRandomTrack = GameType == 1 ? "clubItem" : "clubSpeed";
-            }
-            else if (Track == 3)
-            {
-                RandomTrackSetRandomTrack = "hot1";
-            }
-            else if (Track == 4)
-            {
-                RandomTrackSetRandomTrack = "hot2";
-            }
-            else if (Track == 5)
-            {
-                RandomTrackSetRandomTrack = "hot3";
-            }
-            else if (Track == 6)
-            {
-                RandomTrackSetRandomTrack = "hot4";
-            }
-            else if (Track == 7)
-            {
-                RandomTrackSetRandomTrack = "hot5";
-            }
-            else if (Track == 8)
-            {
-                RandomTrackSetRandomTrack = "new";
-            }
-            else if (Track == 23)
-            {
-                RandomTrackSetRandomTrack = "crazy";
-            }
-            else if (Track == 30)
-            {
-                RandomTrackSetRandomTrack = "reverse";
-            }
-            else if (Track == 40)
-            {
-                RandomTrackSetRandomTrack = "speedAll";
-            }
-            else
-            {
-                // 具体地图（单人选择/计时赛）：Track 本身就是赛道 hash，直接返回，
-                // 不能落到"全部随机"——v24 把这里改成随机后，选单图会变成随机图。
-                if (TrackList.ContainsKey(Track))
-                {
-                    return Track;
-                }
-
-                Log.Info($"[RandomTrack] Warning: 未识别的随机模式 {Track}，按全部随机处理");
-                RandomTrackSetRandomTrack = "all";
-            }
-
-            if (RandomTrackSetRandomTrack == "all")
-            {
-                Random random = new Random();
-                List<uint> availableTracks = new List<uint>();
-                if (availableTracks == null || availableTracks.Count == 0)
-                {
-                    // RandomTrackGameType == "speed"：取出 speed + item 的赛道；== "item"：只取出 item 的赛道
-                    var allTracks = TrackList.Values
-                        .Where(t => t.gameType == RandomTrackGameType || (RandomTrackGameType == "speed" && t.gameType == "item"))
-                        .Where(t => !string.IsNullOrEmpty(t.ID) && !string.IsNullOrEmpty(t.Name))
-                        .ToList();
-
-                    // 如果 ai 为 true，筛选出 basicAi == true 的 track
-                    if (ai)
-                    {
-                        allTracks = allTracks
-                            .Where(t => t.basicAi)
-                            .ToList();
-                    }
-
-                    // 如果 AI 过滤后没有可用 track，回退到不过滤 AI
-                    if (allTracks.Count == 0 && ai)
-                    {
-                        allTracks = TrackList.Values
-                            .Where(t => t.gameType == RandomTrackGameType || (RandomTrackGameType == "speed" && t.gameType == "item"))
-                            .Where(t => !string.IsNullOrEmpty(t.ID) && !string.IsNullOrEmpty(t.Name))
-                            .ToList();
-                    }
-
-                    // 客户端标了 blocked 的赛道、以及客户端缺资源的赛道都不进随机池
-                    allTracks = allTracks.Where(t => !t.blocked && !t.missing && !t.nameFallback).ToList();
-
-                    // 竞速房排除"仅道具"赛道（客户端 isOnlyItemTrack）
-                    if (RandomTrackGameType == "speed")
-                    {
-                        allTracks = allTracks.Where(t => !t.onlyItem).ToList();
-                    }
-
-                    availableTracks = allTracks.Select(t => t.hash).ToList();
-
-                    // RP 竞速：只保留竞速图。
-                    // 「全部随机」在竞速模式下会把 item 图并进来（speed 房也能跑道具图），
-                    // 但 RP 房只有一个「全部随机」，玩家没法避开，所以 RP 竞速直接只要竞速图。
-                    // 注意：crazy 那 8 张是 item 类，这一步之后自然也被排除。
-                    if (speedOnly && RandomTrackGameType == "speed")
-                    {
-                        int before = allTracks.Count;
-                        allTracks = allTracks.Where(t => t.gameType == "speed").ToList();
-                        availableTracks = allTracks.Select(t => t.hash).ToList();
-                        Log.Info($"[RandomTrack] RP 竞速只要竞速图：{before} → {availableTracks.Count} 张（已排除道具图与 crazy）");
-                    }
-                    else if (excludeCrazy && RandomTrackGameType == "speed")
-                    {
-                        // RP 道具走不到这里；保留给「只去 crazy、要留道具图」的场景
-                        HashSet<uint> crazy = new HashSet<uint>(GetRandomTracksFromXml("item", "crazy"));
-                        int before = availableTracks.Count;
-                        availableTracks = availableTracks.Where(h => !crazy.Contains(h)).ToList();
-                        Log.Info($"[RandomTrack] RP 去 crazy：排除 {before - availableTracks.Count} 张疯狂图，池子剩 {availableTracks.Count} 张");
-                    }
-                }
-
-                // 如果仍然没有可用 track（TrackList 中没有对应 gameType 的 track），返回默认
-                if (availableTracks == null || availableTracks.Count == 0)
-                {
-                    Log.Info($"[RandomTrack] Warning: No available tracks for gameType={RandomTrackGameType}, ai={ai}, returning default track: {GameTrack}");
-                    return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
-                }
-
-                // 排除已使用的 track
-                var unusedTracks = availableTracks.Where(t => !usedTracks.Contains(t)).ToList();
-
-                // 如果所有 track 都已使用完，重置记录
-                if (unusedTracks.Count == 0)
-                {
-                    usedTracks.Clear();
-                    unusedTracks = availableTracks;
-                }
-
-                if (unusedTracks.Count > 0)
-                {
-                    uint selectedTrack = unusedTracks[random.Next(unusedTracks.Count)];
-                    usedTracks.Add(selectedTrack);
-                    return selectedTrack;
-                }
-                else
-                {
-                    Log.Info($"[RandomTrack] Warning: No unused tracks available, returning default track: {GameTrack}");
-                    return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
-                }
-            }
-            else if (RandomTrackSetRandomTrack == "speedAll")
-            {
-                // speedAll（竞速随机）单独处理：直接从 TrackList.Values 中筛选 gameType == "speed" 的赛道
-                Random random = new Random();
-                List<uint> availableTracks = new List<uint>();
-
-                var allTracks = TrackList.Values
-                    .Where(t => t.gameType == "speed")
-                    .Where(t => !t.onlyItem && !t.blocked && !t.missing && !t.nameFallback)
-                    .Where(t => !string.IsNullOrEmpty(t.ID) && !string.IsNullOrEmpty(t.Name))
-                    .ToList();
-
-                // 如果 ai 为 true，筛选出 basicAi == true 的 track
-                if (ai)
-                {
-                    allTracks = allTracks
-                        .Where(t => t.basicAi)
-                        .ToList();
-                }
-
-                // 如果 AI 过滤后没有可用 track，回退到不过滤 AI
-                if (allTracks.Count == 0 && ai)
-                {
-                    allTracks = TrackList.Values
-                        .Where(t => t.gameType == "speed")
-                        .Where(t => !t.blocked)
-                        .Where(t => !string.IsNullOrEmpty(t.ID) && !string.IsNullOrEmpty(t.Name))
-                        .ToList();
-                }
-
-                availableTracks = allTracks.Select(t => t.hash).ToList();
-
-                // 如果仍然没有可用 track，返回默认
-                if (availableTracks == null || availableTracks.Count == 0)
-                {
-                    Log.Info($"[RandomTrack] Warning: No available tracks for speedAll, ai={ai}, returning default track: {GameTrack}");
-                    return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
-                }
-
-                // 排除已使用的 track
-                var unusedTracks = availableTracks.Where(t => !usedTracks.Contains(t)).ToList();
-
-                // 如果所有 track 都已使用完，重置记录
-                if (unusedTracks.Count == 0)
-                {
-                    usedTracks.Clear();
-                    unusedTracks = availableTracks;
-                }
-
-                if (unusedTracks.Count > 0)
-                {
-                    uint selectedTrack = unusedTracks[random.Next(unusedTracks.Count)];
-                    usedTracks.Add(selectedTrack);
-                    return selectedTrack;
-                }
-                else
-                {
-                    Log.Info($"[RandomTrack] Warning: No unused tracks available, returning default track: {GameTrack}");
-                    return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
-                }
-            }
-            else
-            {
-                // 从 XML 中获取该类型配置的赛道
-                List<uint> availableHashes = GetRandomTracksFromXml(RandomTrackGameType, RandomTrackSetRandomTrack);
-
-                // 如果 XML 中没有配置该类型的 track，返回默认
-                if (availableHashes.Count == 0)
-                {
-                    Log.Info($"[RandomTrack] Warning: No tracks found in XML for gameType={RandomTrackGameType}, randomType={RandomTrackSetRandomTrack}, returning default track: {GameTrack}");
-                    return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
-                }
-
-                // AI 房：随机池也要限定在 basicAi 图上（否则抽到没有 AI 导航数据的图，AI 不会跑）
-                if (ai)
-                {
-                    List<uint> filtered = availableHashes
-                        .Where(h => TrackList.TryGetValue(h, out Track t) && t.basicAi)
-                        .ToList();
-                    if (filtered.Count > 0)
-                    {
-                        Log.Debug($"[RandomTrack] AI 房随机池 {RandomTrackSetRandomTrack}：{availableHashes.Count} → {filtered.Count} 张（basicAi）");
-                        availableHashes = filtered;
-                    }
-                    else
-                    {
-                        Log.Info($"[RandomTrack] Warning: AI 房随机池 {RandomTrackSetRandomTrack} 里没有 basicAi 图，回退不过滤");
-                    }
-                }
-
-                // 排除已使用的 track
-                var unusedHashes = availableHashes.Where(h => !usedTracks.Contains(h)).ToList();
-
-                // 如果所有 track 都已使用完，重置记录
-                if (unusedHashes.Count == 0)
-                {
-                    usedTracks.Clear();
-                    unusedHashes = availableHashes;
-                }
-
-                if (unusedHashes.Count > 0)
-                {
-                    Random random = new Random();
-                    uint selectedHash = unusedHashes[random.Next(unusedHashes.Count)];
-                    usedTracks.Add(selectedHash);
-                    return selectedHash;
-                }
-
-                Log.Info($"[RandomTrack] Warning: No unused hashes available, returning default track: {GameTrack}");
-                return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
-            }
+            Log.Info($"[RandomTrack] {gameType}/{setName} 没有可用赛道（AI={ai}），回退默认地图 {GameTrack}");
+            return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
         }
 
-        /// <summary>
-        /// 清除指定 Nickname 的已使用记录
-        /// </summary>
-        public static void ClearUsedTracks(string usedTracksName)
+        private static List<uint> GetAllTracks(string gameType, bool ai, bool speedOnly, bool excludeCrazy)
         {
-            _usedTracks.Remove(usedTracksName);
-            _lastTrack.Remove(usedTracksName);
+            bool speed = gameType == "speed";
+            var candidates = TrackList.Values
+                .Where(t => t.gameType == gameType || (speed && t.gameType == "item"))
+                .Where(t => !string.IsNullOrEmpty(t.ID) && !string.IsNullOrEmpty(t.Name));
+            if (ai)
+            {
+                var aiTracks = candidates.Where(t => t.basicAi).ToList();
+                if (aiTracks.Count > 0) candidates = aiTracks;
+            }
+
+            candidates = candidates.Where(t => !t.blocked && !t.missing && !t.nameFallback && (!speed || !t.onlyItem));
+            if (speed && speedOnly)
+            {
+                candidates = candidates.Where(t => t.gameType == "speed");
+            }
+            else if (speed && excludeCrazy)
+            {
+                var crazy = new HashSet<uint>(GetRandomTracksFromXml("item", "crazy"));
+                candidates = candidates.Where(t => !crazy.Contains(t.hash));
+            }
+            return candidates.Select(t => t.hash).ToList();
         }
 
-        /// <summary>
-        /// 清除所有已使用记录
-        /// </summary>
-        public static void ClearAllUsedTracks()
+        private static List<uint> GetSpeedTracks(bool ai)
         {
-            _usedTracks.Clear();
-            _lastTrack.Clear();
+            var tracks = TrackList.Values.Where(t => t.gameType == "speed" && !t.blocked)
+                .Where(t => !string.IsNullOrEmpty(t.ID) && !string.IsNullOrEmpty(t.Name));
+            var selected = tracks.Where(t => !t.onlyItem && !t.missing && !t.nameFallback && (!ai || t.basicAi))
+                .Select(t => t.hash).ToList();
+            // 保留竞速随机在没有 AI 图时的回退池。
+            return ai && selected.Count == 0 ? tracks.Select(t => t.hash).ToList() : selected;
+        }
+
+        private static List<uint> GetConfiguredTracks(string gameType, string setName, bool ai)
+        {
+            var tracks = GetRandomTracksFromXml(gameType, setName);
+            if (!ai) return tracks;
+
+            var aiTracks = tracks.Where(hash => TrackList.TryGetValue(hash, out Track track) && track.basicAi).ToList();
+            return aiTracks.Count > 0 ? aiTracks : tracks;
         }
 
         /// <summary>该 hash 是否是客户端指定类型（flag/death）的地图。</summary>
@@ -709,28 +533,19 @@ namespace KartRider
         /// 按模式限定地图类型抽图（flag/death）。
         /// Track 是具体地图时校验类型；0/随机模式则从该类型的地图池里随机。
         /// </summary>
-        private static uint GetModeTrack(SessionGroup Parent, string usedTracksName, uint Track, string gameType, bool requireAiPath = false, bool excludeCrazy = false)
+        private static uint GetModeTrack(Rotation rotation, uint track, string gameType, bool requireAiPath, bool excludeCrazy)
         {
-            if (!_usedTracks.TryGetValue(usedTracksName, out HashSet<uint> usedTracks))
+            if (track != 0 && IsTrackOfGameType(track, gameType))
             {
-                usedTracks = new HashSet<uint>();
-                _usedTracks[usedTracksName] = usedTracks;
+                return track;
+            }
+            if (track != 0 && TrackList.ContainsKey(track))
+            {
+                Log.Warn($"[RandomTrack] 所选地图 {track} 不是 {gameType} 类型，改为随机 {gameType} 地图");
             }
 
-            // RP 赛：把「疯狂（crazy）」那 8 张 _crz 变体排除掉。
-            // 它们在客户端是 item 类（gameType 继承自基础图），会随道具池一起进随机池；
-            // RP 房只有一个「全部随机」选项，玩家没法自己避开，所以服务端替它排除。
+            // RP 道具池排除客户端归入 item 类型的疯狂图。
             HashSet<uint> crazy = excludeCrazy ? new HashSet<uint>(GetRandomTracksFromXml("item", "crazy")) : null;
-
-            if (Track != 0 && IsTrackOfGameType(Track, gameType))
-            {
-                return Track;
-            }
-            if (Track != 0 && TrackList.ContainsKey(Track))
-            {
-                Log.Warn($"[RandomTrack] 房间 {usedTracksName} 选择的地图 {Track} 不是 {gameType} 类型，改为随机 {gameType} 地图");
-            }
-
             List<uint> pool = TrackList.Values
                 .Where(t => string.Equals(t.gameType, gameType, StringComparison.OrdinalIgnoreCase))
                 .Where(t => !t.blocked && !t.missing && !t.nameFallback && !string.IsNullOrEmpty(t.ID) && !string.IsNullOrEmpty(t.Name))
@@ -753,14 +568,7 @@ namespace KartRider
                 return Adler32Helper.GenerateAdler32_UNICODE(GameTrack, 0);
             }
 
-            List<uint> unused = pool.Where(h => !usedTracks.Contains(h)).ToList();
-            if (unused.Count == 0)
-            {
-                usedTracks.Clear();
-                unused = pool;
-            }
-            uint selected = unused[new Random().Next(unused.Count)];
-            usedTracks.Add(selected);
+            uint selected = rotation.Next((gameType, null, requireAiPath), pool);
             Log.Info($"[RandomTrack] {gameType} 地图随机结果：{GetTrackName(selected)}");
             return selected;
         }

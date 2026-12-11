@@ -817,17 +817,30 @@ namespace KartRider
                 ? MaximumLevel : Math.Clamp(club.Level, 1, 4);
         }
 
-        internal static void Upgrade(string nickname, byte targetLevel, bool riderCenter)
+        // 升级门槛：预算以万金币计，累计活跃度用原始点数。
+        internal static (uint Budget, uint Activity) GetUpgradeRequirements(int targetLevel) => targetLevel switch
+        {
+            2 => (100u, 1_000_000u),
+            3 => (200u, 2_000_000u),
+            4 => (300u, 3_000_000u),
+            5 => (500u, 5_000_000u),
+            _ => (0u, 0u),
+        };
+
+        internal static bool Upgrade(string nickname, byte targetLevel, bool riderCenter)
         {
             lock (Gate)
             {
-                if (targetLevel < 2 || targetLevel > MaximumLevel) return;
+                if (targetLevel < 2 || targetLevel > MaximumLevel) return false;
                 ClubInfo club = GetByNickname(nickname);
-                if (!IsLeader(club, nickname)) return;
+                if (!IsLeader(club, nickname)) return false;
 
                 int currentRiderCenterLevel = GetRiderCenterLevel(club);
                 int currentLevel = riderCenter ? currentRiderCenterLevel : club.Level;
-                if (targetLevel <= currentLevel) return;
+                if (targetLevel != currentLevel + 1) return false;
+
+                var (budget, activity) = GetUpgradeRequirements(targetLevel);
+                if (club.Bank < budget || club.Activity < activity) return false;
 
                 if (riderCenter)
                 {
@@ -840,8 +853,9 @@ namespace KartRider
                     club.RiderCenterLevel = currentRiderCenterLevel;
                     club.Level = targetLevel;
                 }
-                if (Save(club))
-                    Log.Info($"[Club] {nickname} 升级俱乐部 {club.Id} 的{(riderCenter ? "车手中心" : "总部")}：{currentLevel} → {targetLevel}");
+                if (!Save(club)) return false;
+                Log.Info($"[Club] {nickname} 升级俱乐部 {club.Id} 的{(riderCenter ? "车手中心" : "总部")}：{currentLevel} → {targetLevel}");
+                return true;
             }
         }
 

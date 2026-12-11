@@ -235,7 +235,6 @@ public static class ClientManager
             try { MyRoomData.TryLeaveMyRoom(nickname); } catch { }
             try
             {
-                RandomTrack.ClearUsedTracks(nickname);
                 UdpServer.RemoveClient(nickname);
                 Bingo.Unload(nickname);
                 CleanupSessionCaches(nickname);

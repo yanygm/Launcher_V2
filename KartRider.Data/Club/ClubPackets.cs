@@ -86,15 +86,7 @@ namespace KartRider
             int level = riderCenter ? ClubStore.GetRiderCenterLevel(club) : club?.Level ?? 0;
             bool hasNextLevel = level is > 0 and < ClubStore.MaximumLevel;
             int nextLevel = hasNextLevel ? level + 1 : 0;
-            // 本服升级档位。预算以万金币计，活跃度用原始点数。
-            (uint budget, uint activity) = nextLevel switch
-            {
-                2 => (10u, 100_000u),
-                3 => (20u, 200_000u),
-                4 => (30u, 300_000u),
-                5 => (50u, 500_000u),
-                _ => (0u, 0u),
-            };
+            var (budget, activity) = ClubStore.GetUpgradeRequirements(nextLevel);
 
             packet.WriteByte((byte)nextLevel);
             // 客户端按预算（万金币）、活跃度、人数的顺序读取三个整数。

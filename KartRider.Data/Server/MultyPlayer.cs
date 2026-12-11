@@ -3,6 +3,7 @@ using KartRider.Common.Network;
 using KartRider.Common.Utilities;
 using KartRider.IO.Packet;
 using KartRider.Logging;
+using KartRider.Packet;
 using KartRider_PacketName;
 using Profile;
 using System;
@@ -440,12 +441,16 @@ public static class MultyPlayer
 
     static void startTrigger(SessionGroup Parent, GameRoom room, object sender, System.Timers.ElapsedEventArgs e)
     {
-        if (room.StartTicks != 0)
+        lock (room.Sync)
         {
-            Log.Info($"startTrigger: room.StartTicks 已经设置,跳过执行");
-            return;
+            if (room.StartTicks != 0)
+            {
+                Log.Info($"startTrigger: room.StartTicks 已经设置,跳过执行");
+                return;
+            }
+            room.StartTicks = ConvertTick() + 3000;
+            room.FavoriteTracks?.MarkPlayed(room.trackTemp);
         }
-        room.StartTicks = ConvertTick() + 3000;
         room.TimeData.Clear();
         room.Ranking.Clear();
         room.EndTicks = 0;
@@ -1483,7 +1488,27 @@ public static class MultyPlayer
 
         try
         {
-            room.Started = true;
+            uint favoriteTrack = 0;
+            lock (room.Sync)
+            {
+                if (room.FavoriteTracks != null)
+                {
+                    if (!room.FavoriteTracks.Prepare(room, out bool changed))
+                    {
+                        room.CampaignPending = campaignContinue;
+                        room.CampaignContinue = false;
+                        using var deny = new OutPacket("GrReplyStartPacket");
+                        deny.WriteInt(DenyStartDenied);
+                        Parent.Client.Send(deny);
+                        if (RoomManager.GetPlayer(roomId, Parent.Client.Nickname) is Player player)
+                            GrRiderTalkPacket.SendPrivateLines(Parent, player.ID, "星标列表中没有适合当前模式的赛道，请刷新或关闭星标随机。");
+                        return;
+                    }
+                    if (changed) GrSlotDataPacket(roomId);
+                    favoriteTrack = room.track;
+                }
+                room.Started = true;
+            }
             room.StartedPlayerCount = playerCount;
             // 挑战赛三局制：只有「从房间重新开打」才回到第 1 局；中途续局要保留当前局数
             if (GameModes.IsChallenger(room.GameType) && !campaignContinue)
@@ -1499,9 +1524,12 @@ public static class MultyPlayer
 
             bool ai = room.GetAiCount() > 0;
             // AI 房在建房时已固定地图（官服行为）：开局不再随机，避免 AI 房跑到不支持的图上。
-            uint track = room.AiFixedTrack && room.trackTemp != 0
+            uint track = favoriteTrack != 0 ? favoriteTrack
+                : room.AiFixedTrack && room.trackTemp != 0
                 ? room.trackTemp
-                : RandomTrack.GetRandomTrack(Parent, $"[{room.RoomName}][{room.RoomId.ToString()}]", room.RandomTrackGameType, room.track, ai, GameModes.TrackGameType(room.GameType), GameModes.IsChallenger(room.GameType), GameModes.IsRpMode(room.GameType), GameModes.IsRpSpeedMode(room.GameType));
+                : RandomTrack.GetRandomTrack(room.TrackRotation, room.RandomTrackGameType, room.track, ai,
+                    GameModes.TrackGameType(room.GameType), GameModes.IsChallenger(room.GameType),
+                    GameModes.IsRpMode(room.GameType), GameModes.IsRpSpeedMode(room.GameType));
             room.trackTemp = track;
             // 抽到的地图必须留痕：出问题时能一眼看出是哪张图（随机图导致闪退的排查依赖这条）
             Log.Info($"[Start] 房间 {room.RoomId} 抽到地图：{RandomTrack.GetTrackName(track)} (0x{track:X8})，随机选项={room.track}");

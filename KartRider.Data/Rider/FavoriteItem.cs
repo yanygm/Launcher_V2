@@ -88,18 +88,19 @@ namespace RiderData
             File.WriteAllText(filename.Favorite_LoadFile, JsonHelper.Serialize(obj));
         }
 
+        internal static Favorite_Track LoadTrackList(string nickname)
+        {
+            if (!FileName.FileNames.ContainsKey(nickname))
+            {
+                FileName.Load(nickname);
+            }
+            string path = FileName.FileNames[nickname].FavoriteTrack_LoadFile;
+            return File.Exists(path) ? JsonHelper.DeserializeNoBom<Favorite_Track>(path) ?? new Favorite_Track() : new Favorite_Track();
+        }
+
         public static void Favorite_Track(SessionGroup Parent, string Nickname)
         {
-            if (!FileName.FileNames.ContainsKey(Nickname))
-            {
-                FileName.Load(Nickname);
-            }
-            var filename = FileName.FileNames[Nickname];
-            var FavoriteTrackList = new Favorite_Track();
-            if (File.Exists(filename.FavoriteTrack_LoadFile))
-            {
-                FavoriteTrackList = JsonHelper.DeserializeNoBom<Favorite_Track>(filename.FavoriteTrack_LoadFile) ?? new Favorite_Track();
-            }
+            var FavoriteTrackList = LoadTrackList(Nickname);
             using (OutPacket outPacket = new OutPacket("PrFavoriteTrackMapGet"))
             {
                 var ThemesList = FavoriteTrackList.GetTheme();
@@ -122,32 +123,14 @@ namespace RiderData
 
         public static void Favorite_Track_Add(string Nickname, short theme, uint track)
         {
-            if (!FileName.FileNames.ContainsKey(Nickname))
-            {
-                FileName.Load(Nickname);
-            }
-            var filename = FileName.FileNames[Nickname];
-            var FavoriteTrackList = new Favorite_Track();
-            if (File.Exists(filename.FavoriteTrack_LoadFile))
-            {
-                FavoriteTrackList = JsonHelper.DeserializeNoBom<Favorite_Track>(filename.FavoriteTrack_LoadFile) ?? new Favorite_Track();
-            }
+            var FavoriteTrackList = LoadTrackList(Nickname);
             FavoriteTrackList.AddTrack(theme, track);
             Save_TrackList(Nickname, FavoriteTrackList);
         }
 
         public static void Favorite_Track_Del(string Nickname, short theme, uint track)
         {
-            if (!FileName.FileNames.ContainsKey(Nickname))
-            {
-                FileName.Load(Nickname);
-            }
-            var filename = FileName.FileNames[Nickname];
-            var FavoriteTrackList = new Favorite_Track();
-            if (File.Exists(filename.FavoriteTrack_LoadFile))
-            {
-                FavoriteTrackList = JsonHelper.DeserializeNoBom<Favorite_Track>(filename.FavoriteTrack_LoadFile) ?? new Favorite_Track();
-            }
+            var FavoriteTrackList = LoadTrackList(Nickname);
             FavoriteTrackList.RemoveTrack(theme, track);
             Save_TrackList(Nickname, FavoriteTrackList);
         }
@@ -159,7 +142,7 @@ namespace RiderData
                 FileName.Load(Nickname);
             }
             var filename = FileName.FileNames[Nickname];
-            File.WriteAllText(filename.FavoriteTrack_LoadFile, JsonHelper.Serialize(obj));
+            JsonHelper.WriteAllTextAtomic(filename.FavoriteTrack_LoadFile, JsonHelper.Serialize(obj));
         }
     }
 

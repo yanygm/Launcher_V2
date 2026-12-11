@@ -55,7 +55,8 @@ namespace KartRider.Packet
                 }
             }
             Log.Info($"StartTimeAttack: {attackConfig.Rider.SpeedType} / {attackConfig.Rider.GameType} / {Kart_id} / {FlyingPet_id} / {RandomTrack.GetTrackName(StartTimeAttack_Track)} / {StartTimeAttack_StartType} / {attackConfig.Rider.AttackType} / {StartTimeAttack_TimaAttackMpdeType}");
-            attackConfig.Rider.Track = RandomTrack.GetRandomTrack(session, session.Client.Nickname, StartTimeAttack_RandomTrackGameType, StartTimeAttack_Track);
+            attackConfig.Rider.Track = RandomTrack.GetRandomTrack(session.TimeAttackTrackRotation,
+                StartTimeAttack_RandomTrackGameType, StartTimeAttack_Track);
             ProfileService.Save(session.Client.Nickname, attackConfig);
             byte StartType = 3;
             StartGameData.Start_KartSpac(session, session.Client.Nickname, StartType, StartTimeAttack_StartType, StartTimeAttack_Unk1, attackConfig.Rider.Track, attackConfig.Rider.SpeedType, Kart_id, FlyingPet_id);

@@ -39,10 +39,17 @@ namespace KartRider.Packet
             }
             // 迷你道具赛（wire 51）：官服在进房后、槽位包之前先下发本局 5 个道具清单，
             // 客户端靠它切到迷你模式；缺这个包时客户端收到 GrSlotDataPacket 会直接闪退。
-            var miniRoom = RoomManager.GetRoom(roomId);
-            if (miniRoom != null && (miniRoom.MiniItemMode || miniRoom.MiniAccelMode))
+            var room = RoomManager.GetRoom(roomId);
+            if (room != null)
             {
-                SendMiniSession(Parent, miniRoom);
+                lock (room.Sync)
+                {
+                    // 首个回房请求预选一次，后续玩家收到同一张图。
+                    if (!room.Started && !room.CampaignPending && Volatile.Read(ref room.StartGate) == 0)
+                        room.FavoriteTracks?.Prepare(room, out _);
+                }
+                if (room.MiniItemMode || room.MiniAccelMode)
+                    SendMiniSession(Parent, room);
             }
             GrSessionDataPacket(Parent, Parent.Client.Nickname);
             //Thread.Sleep(10);
@@ -52,11 +59,10 @@ namespace KartRider.Packet
             RoomScore.OnRoomEntered(roomId, Parent.Client.Nickname);
 
             // 进房后按建房时选的人数锁掉多余格子（只做一次）
-            var enterRoom = RoomManager.GetRoom(roomId);
-            if (enterRoom != null && !enterRoom.RoomSizeApplied)
+            if (room != null && !room.RoomSizeApplied)
             {
-                enterRoom.RoomSizeApplied = true;
-                ApplyRoomSize(enterRoom, enterRoom.PendingMaxPlayers > 0 ? enterRoom.PendingMaxPlayers : 8);
+                room.RoomSizeApplied = true;
+                ApplyRoomSize(room, room.PendingMaxPlayers > 0 ? room.PendingMaxPlayers : 8);
             }
             return true;
         }

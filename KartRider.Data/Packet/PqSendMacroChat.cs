@@ -41,42 +41,38 @@ namespace KartRider.Packet
         {
             var roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
             var room = RoomManager.GetRoom(roomId);
-            if (roomId == -1)
+            if (room == null)
             {
                 return true;
             }
 
             Player player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+            if (player == null)
+            {
+                return true;
+            }
 
+            var options = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.GameOption;
+            string message = (type == 0 ? options?.QuickMsg : options?.TeamQuickMsg)?.GetValueOrDefault(id) ?? "";
             using (OutPacket outPacket = new OutPacket("PcSendMacroChat"))
             {
                 outPacket.WriteUInt(ClientManager.GetUserNO(Parent.Client.Nickname));
                 outPacket.WriteInt(type);
                 outPacket.WriteByte(id);
-                if (type == 0)
+                outPacket.WriteString(message);
+                BroadCast(roomId, outPacket, Parent.Client.Nickname, type == 0 ? (byte)0 : player.Team);
+            }
+
+            if (message is "#结束游戏" or "#結束遊戲")
+            {
+                if (room.GetPlayerCount(0) == 1)
                 {
-                    outPacket.WriteString(ProfileService.GetProfileConfig(Parent.Client.Nickname)?.GameOption?.QuickMsg.GetValueOrDefault(id) ?? "");
-                    BroadCast(roomId, outPacket, Parent.Client.Nickname);
+                    StopGame(roomId, Parent);
                 }
                 else
                 {
-                    outPacket.WriteString(ProfileService.GetProfileConfig(Parent.Client.Nickname)?.GameOption?.TeamQuickMsg.GetValueOrDefault(id) ?? "");
-                    BroadCast(roomId, outPacket, Parent.Client.Nickname, player.Team);
-                }
-                if (ProfileService.GetProfileConfig(Parent.Client.Nickname)?.GameOption?.QuickMsg.GetValueOrDefault(id) == "结束游戏" ||
-                    ProfileService.GetProfileConfig(Parent.Client.Nickname)?.GameOption?.QuickMsg.GetValueOrDefault(id) == "結束遊戲" ||
-                    ProfileService.GetProfileConfig(Parent.Client.Nickname)?.GameOption?.TeamQuickMsg.GetValueOrDefault(id) == "结束游戏" ||
-                    ProfileService.GetProfileConfig(Parent.Client.Nickname)?.GameOption?.TeamQuickMsg.GetValueOrDefault(id) == "結束遊戲")
-                {
-                    if (room.GetPlayerCount(0) == 1)
-                    {
-                        StopGame(roomId, Parent);
-                    }
-                    else
-                    {
-                        bool remove = RoomManager.RemovePlayer(room.RoomId, player.SlotId, player.Nickname);
-                        if (remove) MyRoomData.ChRpEnterMyRoomPacket(Parent, Parent.Client.Nickname);
-                    }
+                    bool remove = RoomManager.RemovePlayer(room.RoomId, player.SlotId, player.Nickname);
+                    if (remove) MyRoomData.ChRpEnterMyRoomPacket(Parent, Parent.Client.Nickname);
                 }
             }
             return true;

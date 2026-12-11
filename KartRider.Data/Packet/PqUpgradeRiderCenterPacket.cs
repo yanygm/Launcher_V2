@@ -11,7 +11,7 @@ namespace KartRider.Packet
         {
             byte targetLevel = inPacket.Available == 1 ? inPacket.ReadByte() : (byte)0;
             string nickname = session.Client.Nickname;
-            ClubStore.Upgrade(nickname, targetLevel, riderCenter: true);
+            bool upgraded = ClubStore.Upgrade(nickname, targetLevel, riderCenter: true);
             ClubInfo club = ClubStore.GetByNickname(nickname);
             using var reply = new OutPacket("PrUpgradeRiderCenterPacket");
             reply.WriteByte(0);
@@ -19,7 +19,7 @@ namespace KartRider.Packet
             ClubPackets.WriteUpgradeConditions(reply, club, riderCenter: true);
             reply.WriteUInt(club?.Activity ?? 0);
             reply.WriteUInt(club?.Bank ?? 0);
-            reply.WriteInt(0); // 客户端在最后一个 int 读取结果。
+            reply.WriteInt(upgraded ? 0 : 1);
             session.Client.Send(reply);
             return true;
         }

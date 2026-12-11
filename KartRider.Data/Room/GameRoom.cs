@@ -17,6 +17,8 @@ public class GameRoom
     public string RoomName { get; set; } = "";
     public uint track { get; set; } = 0;
     public uint trackTemp { get; set; } = 0;
+    internal RandomTrack.Rotation TrackRotation { get; } = new();
+    internal FavoriteRoomTracks FavoriteTracks { get; set; }
     /// <summary>AI 房在建房时已固定地图（官服行为）：开局不再随机，直接用 trackTemp。</summary>
     public bool AiFixedTrack { get; set; } = false;
     public uint StartTicks { get; set; } = 0;
