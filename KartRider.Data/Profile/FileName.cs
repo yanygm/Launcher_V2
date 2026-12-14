@@ -76,7 +76,7 @@ namespace Profile
 
         /// <summary>
         /// 单个俱乐部文件路径：Club\{俱乐部Id}_{俱乐部名}.json（启动器当前目录下）。
-        /// 俱乐部名放在文件名末尾便于直接辨认；Id 前缀保证重名俱乐部不互相覆盖。
+        /// Id 用于识别俱乐部，文件名末尾的名称便于查找，并随俱乐部改名更新。
         /// 文件名中的非法字符会被替换成下划线。
         /// </summary>
         public static string GetClubFile(uint clubId, string clubName)

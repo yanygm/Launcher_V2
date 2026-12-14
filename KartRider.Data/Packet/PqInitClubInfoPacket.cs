@@ -20,14 +20,18 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            ClubInfo club = ClubStore.Resolve(0, session.Client.Nickname);
+            SendClubInfo(session, ClubStore.Resolve(0, session.Client.Nickname));
+            return true;
+        }
+
+        internal static void SendClubInfo(SessionGroup session, ClubInfo club)
+        {
             using (OutPacket outPacket = new OutPacket("PrInitClubInfoPacket"))
             {
                 ClubPackets.WriteClubInfo(outPacket, club);
                 outPacket.WriteLong(club?.DisplayRevision ?? 0);
                 session.Client.Send(outPacket);
             }
-            return true;
         }
     }
 }

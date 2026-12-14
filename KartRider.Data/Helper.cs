@@ -178,7 +178,10 @@ public static class JsonHelper
     /// 原子写：先写 .tmp，再替换目标文件（.NET 会保留原文件的原子性语义），
     /// 避免写一半崩溃导致存档损坏。
     /// </summary>
-    public static void WriteAllTextAtomic(string path, string content)
+    public static void WriteAllTextAtomic(string path, string content) =>
+        WriteAllTextAtomic(path, content, allowCopyFallback: true);
+
+    internal static void WriteAllTextAtomic(string path, string content, bool allowCopyFallback)
     {
         if (string.IsNullOrEmpty(path))
         {
@@ -204,12 +207,12 @@ public static class JsonHelper
         {
             File.Move(tmp, path, true);
         }
-        catch (PlatformNotSupportedException)
+        catch (PlatformNotSupportedException) when (allowCopyFallback)
         {
             File.Copy(tmp, path, true);
             File.Delete(tmp);
         }
-        catch (IOException)
+        catch (IOException) when (allowCopyFallback)
         {
             // 目标被占用（杀软/编辑器）时退化为覆盖写
             File.Copy(tmp, path, true);

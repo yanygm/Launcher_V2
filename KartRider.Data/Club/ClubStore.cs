@@ -100,7 +100,7 @@ namespace KartRider
     }
 
     /// <summary>
-    /// 多俱乐部存储：每个俱乐部独立一个文件 Club\{俱乐部Id}_{创建时的俱乐部名}.json。
+    /// 多俱乐部存储：每个俱乐部独立一个文件 Club\{俱乐部Id}_{俱乐部名}.json。
     /// 与 ModelMax / Exceed 一样按文件时间戳缓存，外部改文件后下次读取自动生效；
     /// 所有变更立即写回对应俱乐部文件，保证创建/加入/审批/踢人/退出/解散跨会话保留。
     /// 一个玩家同一时间只能属于一个俱乐部；不同玩家创建的俱乐部各自独立保存。
@@ -224,6 +224,7 @@ namespace KartRider
         private static ClubStoreData Load()
         {
             var data = new ClubStoreData();
+            var fileVersions = new Dictionary<uint, (long Revision, DateTime WrittenAt)>();
             _paths.Clear();
             try
             {
@@ -249,10 +250,14 @@ namespace KartRider
                         continue;
                     }
                     if (club == null) continue;
-                    if (_paths.TryGetValue(fileId, out string previous))
+                    DateTime writtenAt = File.GetLastWriteTimeUtc(file);
+                    bool hasPrevious = fileVersions.TryGetValue(fileId, out var previous);
+                    if (hasPrevious)
                     {
-                        if (File.GetLastWriteTimeUtc(file) <= File.GetLastWriteTimeUtc(previous)) continue;
-                        data.Clubs.RemoveAll(c => c.Id == fileId);
+                        // 复制或恢复旧副本会改变文件时间；同 ID 优先使用最后保存的资料版本。
+                        if (club.DisplayRevision < previous.Revision ||
+                            club.DisplayRevision == previous.Revision && writtenAt <= previous.WrittenAt)
+                            continue;
                     }
                     club.Id = fileId;
                     club.Members ??= new List<ClubMember>();
@@ -274,10 +279,11 @@ namespace KartRider
                     }
                     if (club.CreatedAt == default) club.CreatedAt = File.GetCreationTime(file);
                     // 旧存档没有周标记，以最后写入所属周保留当周数据，跨周再清零。
-                    DateTime writtenAt = File.GetLastWriteTimeUtc(file);
                     club.ActivityWeek ??= GetActivityWeek(writtenAt);
+                    fileVersions[fileId] = (club.DisplayRevision, writtenAt);
                     if (club.DisplayRevision == 0) club.DisplayRevision = writtenAt.Ticks;
                     if (club.WaitingRevision == 0) club.WaitingRevision = club.DisplayRevision;
+                    if (hasPrevious) data.Clubs.RemoveAll(c => c.Id == fileId);
                     data.Clubs.Add(club);
                     _paths[fileId] = file;
                     if (fileId >= data.NextId && fileId < uint.MaxValue) data.NextId = fileId + 1;
@@ -293,22 +299,36 @@ namespace KartRider
         private static bool SameName(string left, string right) =>
             string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
-        private static bool Save(ClubInfo club, bool invalidateOnFailure = true, bool waitingChanged = false)
+        private static bool Save(ClubInfo club, bool invalidateOnFailure = true, bool waitingChanged = false,
+            bool renameFile = false)
         {
             long previousRevision = club.DisplayRevision;
             long previousWaitingRevision = club.WaitingRevision;
             try
             {
                 Directory.CreateDirectory(FileName.ClubDir);
-                // 已有档案保留实际文件路径，改名只需一次原子写入，重载不会生出第二份同 ID。
-                string path = _paths.TryGetValue(club.Id, out string existing)
-                    ? existing : FileName.GetClubFile(club.Id, club.Name);
+                _paths.TryGetValue(club.Id, out string existing);
+                string path = renameFile || existing == null ? FileName.GetClubFile(club.Id, club.Name) : existing;
+                bool pathChanged = existing != null && !string.Equals(path, existing, StringComparison.OrdinalIgnoreCase);
+                if (!pathChanged && existing != null) path = existing;
                 // 俱乐部资料与成员列表同档保存；客户端用 64 位标记是否变化来刷新两份缓存。
                 club.DisplayRevision = Math.Max(DateTime.UtcNow.Ticks, previousRevision + 1);
                 if (waitingChanged || club.WaitingRevision == 0)
                     club.WaitingRevision = club.DisplayRevision;
-                JsonHelper.WriteAllTextAtomic(path, JsonHelper.Serialize(club));
+                JsonHelper.WriteAllTextAtomic(path, JsonHelper.Serialize(club), allowCopyFallback: false);
                 _paths[club.Id] = path;
+                if (pathChanged)
+                {
+                    // 先提交新档；即使清理失败，重载也会按同 ID 的资料版本读取新档。
+                    try
+                    {
+                        File.Delete(existing);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Log.Warn($"[ClubStore] 俱乐部 {club.Id} 改名已保存，旧档清理失败：{ex.Message}");
+                    }
+                }
                 _snapshot = DirectorySignature();
                 return true;
             }
@@ -875,8 +895,9 @@ namespace KartRider
                 }
                 club.Name = newName;
                 club.Bank -= RenameCost;
-                if (!Save(club)) return ClubEditResult.Unavailable;
+                if (!Save(club, renameFile: true)) return ClubEditResult.Unavailable;
                 SyncAllMembers(club);
+                Log.Info($"[Club] 俱乐部 {club.Id} 改名：{oldName} → {club.Name}，成员数 {club.Members.Count}");
                 return ClubEditResult.Ok;
             }
         }

@@ -24,6 +24,9 @@ namespace KartRider.Packet
             reply.WriteUInt(club?.Bank ?? 0);
             reply.WriteInt((int)result);
             session.Client.Send(reply);
+            // 改名应答只更新改名对话框。会馆通过完整资料更新同 ID 的俱乐部名称。
+            if (result == ClubEditResult.Ok && club != null)
+                PqInitClubInfoPacket.SendClubInfo(session, club);
             return true;
         }
 
