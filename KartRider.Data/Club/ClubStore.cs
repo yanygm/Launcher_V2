@@ -410,6 +410,16 @@ namespace KartRider
             return club.Members.Find(m => string.Equals(m.Nickname, nickname, StringComparison.OrdinalIgnoreCase));
         }
 
+        /// <summary>玩家待审批的俱乐部；每个玩家只允许有一条待审批申请。</summary>
+        internal static ClubInfo GetPendingApplication(string nickname)
+        {
+            if (string.IsNullOrEmpty(nickname)) return null;
+            lock (Gate)
+            {
+                return Data.Clubs.Find(club => club.Waiting.Exists(member => SameName(member.Nickname, nickname)));
+            }
+        }
+
         /// <summary>玩家已申请但尚未审批通过的俱乐部列表。</summary>
         public static List<ClubInfo> GetAppliedClubs(string nickname)
         {

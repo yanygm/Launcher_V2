@@ -733,7 +733,8 @@ namespace KartRider
                     outPacket.WriteString("");
                     outPacket.WriteInt(0);
                     outPacket.WriteInt(0);
-                    outPacket.WriteShort(0);
+                    // 未入会时此字段区分无申请（0）与待审批（1），俱乐部 ID 仍为 0。
+                    outPacket.WriteShort(ClubStore.GetPendingApplication(Nickname) != null ? (short)1 : (short)0);
                     outPacket.WriteString("");
                     outPacket.WriteInt(0);
                     outPacket.WriteByte(0);

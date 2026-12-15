@@ -20,15 +20,19 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            SendClubInfo(session, ClubStore.Resolve(0, session.Client.Nickname));
+            string nickname = session.Client.Nickname;
+            ClubInfo club = ClubStore.GetByNickname(nickname);
+            ClubInfo application = club == null ? ClubStore.GetPendingApplication(nickname) : null;
+            SendClubInfo(session, club ?? application, applied: application != null);
             return true;
         }
 
-        internal static void SendClubInfo(SessionGroup session, ClubInfo club)
+        internal static void SendClubInfo(SessionGroup session, ClubInfo club, bool applied = false)
         {
             using (OutPacket outPacket = new OutPacket("PrInitClubInfoPacket"))
             {
-                ClubPackets.WriteClubInfo(outPacket, club);
+                // 官服：正式成员=0，待审批=1（附申请目标资料），两者均无=2。
+                ClubPackets.WriteClubInfo(outPacket, club, applied);
                 outPacket.WriteLong(club?.DisplayRevision ?? 0);
                 session.Client.Send(outPacket);
             }

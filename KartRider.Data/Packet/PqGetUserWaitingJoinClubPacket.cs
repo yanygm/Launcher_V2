@@ -28,8 +28,7 @@ namespace KartRider.Packet
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
             // 1 表示无申请；0 才会让客户端读取待审批俱乐部，并在创建前提示取消申请。
-            var applied = ClubStore.GetAppliedClubs(session.Client.Nickname);
-            ClubInfo club = applied.Count == 0 ? null : applied[0];
+            ClubInfo club = ClubStore.GetPendingApplication(session.Client.Nickname);
             using (OutPacket outPacket = new OutPacket("PrGetUserWaitingJoinClubPacket"))
             {
                 outPacket.WriteInt(club == null ? 1 : 0);
