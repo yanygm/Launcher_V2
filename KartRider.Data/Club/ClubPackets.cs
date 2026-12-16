@@ -22,7 +22,7 @@ namespace KartRider
             packet.WriteDateTime(club?.CreatedAt ?? DateTime.MinValue);
             packet.WriteByte((byte)(club?.Level ?? 0));
             packet.WriteByte(club?.AutoJoin ?? 0);
-            packet.WriteUInt(owner?.UserNo ?? 0);
+            packet.WriteUInt(owner?.FixedUserNo ?? 0);
             packet.WriteString(leader);
             packet.WriteInt(club?.Members.Count ?? 0);
             packet.WriteInt(club?.Waiting.Count ?? 0);
@@ -44,7 +44,7 @@ namespace KartRider
         internal static void WriteMember(OutPacket packet, ClubInfo club, ClubMember member)
         {
             packet.WriteUInt(member == null ? 0 : club.Id);
-            packet.WriteUInt(member?.UserNo ?? 0);
+            packet.WriteUInt(member?.FixedUserNo ?? 0);
             packet.WriteString(member?.Nickname ?? "");
             packet.WriteUInt(GetRP(member?.Nickname));
             packet.WriteShort((short)(member?.Grade ?? 0));
@@ -61,7 +61,7 @@ namespace KartRider
 
         internal static void WriteWaitingMember(OutPacket packet, ClubMember member)
         {
-            packet.WriteUInt(member.UserNo);
+            packet.WriteUInt(member.FixedUserNo);
             packet.WriteString(member.Nickname);
             packet.WriteUInt(GetRP(member.Nickname));
         }

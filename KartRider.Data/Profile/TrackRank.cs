@@ -98,6 +98,11 @@ public static class TrackRankData
     /// </summary>
     public static List<TrackRank> LoadRanks(uint track, byte speedType, byte gameType, out bool hasLegacy)
     {
+        lock (Gate) return LoadRanksCore(track, speedType, gameType, out hasLegacy);
+    }
+
+    private static List<TrackRank> LoadRanksCore(uint track, byte speedType, byte gameType, out bool hasLegacy)
+    {
         if (!Directory.Exists(FileName.Load_TrackRank))
         {
             Directory.CreateDirectory(FileName.Load_TrackRank);
@@ -109,22 +114,53 @@ public static class TrackRankData
 
         var merged = new List<TrackRank>();
         var seen = new HashSet<(uint UserNo, string LegacyName, ushort Kart, uint Time)>();
-        foreach (TrackRank rank in ReadRanks(newPath).Concat(ReadRanks(oldPath)))
+        foreach (TrackRank rank in ReadRanksWithCurrentNames(newPath).Concat(ReadRanksWithCurrentNames(oldPath)))
         {
             if (rank == null)
             {
                 continue;
             }
             bool identified = PlayerIdentity.IsPersistent(rank.UserNO);
-            if (identified)
-                rank.Nickname = PlayerIdentity.FindName(rank.UserNO) ?? rank.Nickname;
-            var key = (rank.UserNO, identified ? null : rank.Nickname, rank.Kart, rank.Time);
+            var key = (identified ? rank.UserNO : 0u, identified ? null : rank.Nickname, rank.Kart, rank.Time);
             if (seen.Add(key))
             {
                 merged.Add(rank);
             }
         }
         return merged.OrderBy(r => r.Time).ToList();
+    }
+
+    private static List<TrackRank> ReadRanksWithCurrentNames(string path)
+    {
+        var ranks = ReadRanks(path);
+        bool changed = false;
+        foreach (var rank in ranks)
+        {
+            if (rank == null) continue;
+
+            uint id = rank.UserNO;
+            if (PlayerIdentity.IsLegacyRecord(id) && !string.IsNullOrEmpty(rank.Nickname))
+                id = PlayerIdentity.Find(rank.Nickname);
+
+            string nickname = PlayerIdentity.IsPersistent(id) ? PlayerIdentity.FindName(id) : null;
+            if (nickname == null || (id == rank.UserNO && nickname == rank.Nickname)) continue;
+            rank.UserNO = id;
+            rank.Nickname = nickname;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            try
+            {
+                JsonHelper.WriteAllTextAtomic(path, JsonHelper.Serialize(ranks), allowCopyFallback: false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"[TrackRank] 无法保存成绩玩家的固定 ID：{ex.Message}");
+            }
+        }
+        return ranks;
     }
 
     /// <summary>保存为新格式，并删掉同赛道的旧格式文件。</summary>
@@ -244,7 +280,7 @@ public static class TrackRankData
     }
 
     private static bool IsPlayer(TrackRank rank, uint userNo, string nickname) =>
-        PlayerIdentity.IsPersistent(rank.UserNO) ? rank.UserNO == userNo : rank.Nickname == nickname;
+        PlayerIdentity.IsLegacyRecord(rank.UserNO) ? rank.Nickname == nickname : rank.UserNO == userNo;
 
     // 改名前固定旧成绩的归属；固定 ID 的记录显示时直接解析当前昵称。
     internal static void PreparePlayerRename(uint userNo, string nickname)
@@ -258,7 +294,7 @@ public static class TrackRankData
                 bool changed = false;
                 foreach (var rank in ranks)
                 {
-                    if (rank == null || PlayerIdentity.IsPersistent(rank.UserNO) || rank.Nickname != nickname) continue;
+                    if (rank == null || !PlayerIdentity.IsLegacyRecord(rank.UserNO) || rank.Nickname != nickname) continue;
                     rank.UserNO = userNo;
                     changed = true;
                 }

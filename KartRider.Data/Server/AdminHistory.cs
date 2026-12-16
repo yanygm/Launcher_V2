@@ -201,8 +201,14 @@ namespace KartRider
             var map = LoadHistory();
             string key = $"id:{userNo}";
             if (map.TryGetValue(key, out var record)) return record;
-            if (map.TryGetValue(nickname, out record) && record.userNo == 0)
-                map.Remove(nickname);
+            // 低号记录可能按昵称或旧 id:<编号> 保存，一律按记录里的昵称归并。
+            var legacy = map.FirstOrDefault(pair => pair.Value != null && PlayerIdentity.IsLegacyRecord(pair.Value.userNo)
+                && string.Equals(pair.Value.nick, nickname, StringComparison.Ordinal));
+            if (legacy.Value != null)
+            {
+                record = legacy.Value;
+                map.Remove(legacy.Key);
+            }
             else if (create)
                 record = new PlayerRecord { nick = nickname };
             else

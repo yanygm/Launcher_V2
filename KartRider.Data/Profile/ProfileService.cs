@@ -203,12 +203,13 @@ namespace Profile
             lock (entry)
             {
                 if (entry.Config.UserNo == userNo) return;
-                if (entry.Config.UserNo != 0)
+                uint previous = entry.Config.UserNo;
+                if (!PlayerIdentity.IsLegacyRecord(previous))
                     throw new IOException($"玩家档案已有其他 ID：{nickname}");
 
                 entry.Config.UserNo = userNo;
                 if (SaveEntry(nickname, FileName.Load(nickname), entry, allowCopyFallback: false)) return;
-                entry.Config.UserNo = 0;
+                entry.Config.UserNo = previous;
                 throw new IOException($"无法保存玩家 ID：{nickname}");
             }
         }

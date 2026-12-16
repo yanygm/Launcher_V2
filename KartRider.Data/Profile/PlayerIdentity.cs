@@ -17,8 +17,12 @@ internal static class PlayerIdentity
     private static uint _next;
 
     private sealed record UserNoData(uint UserNo);
+    private sealed record CounterData(uint UserNo, uint PreviousNext);
 
     internal static bool IsPersistent(uint userNo) => userNo is >= FirstUserNo and <= int.MaxValue;
+
+    // 本版仅为旧本地存档保留昵称匹配；下版移除。
+    internal static bool IsLegacyRecord(uint userNo) => userNo < FirstUserNo;
 
     internal static uint Find(string nickname)
     {
@@ -93,8 +97,10 @@ internal static class PlayerIdentity
             string counter = Path.Combine(root, CounterFile);
             if (File.Exists(counter))
             {
-                _next = JsonHelper.DeserializeNoBom<UserNoData>(counter)?.UserNo ?? 0;
-                if (!IsPersistent(_next)) throw new IOException($"玩家 ID 文件无效：{counter}");
+                var stored = JsonHelper.DeserializeNoBom<CounterData>(counter);
+                if (stored == null || stored.UserNo is 0 or > int.MaxValue || stored.PreviousNext > int.MaxValue)
+                    throw new IOException($"玩家 ID 文件无效：{counter}");
+                _next = Math.Max(FirstUserNo, Math.Max(stored.UserNo, stored.PreviousNext));
             }
             foreach (string dir in Directory.EnumerateDirectories(root))
             {
@@ -113,7 +119,7 @@ internal static class PlayerIdentity
         string path = Path.Combine(directory, "Launcher.json");
         uint userNo = JsonHelper.DeserializeNoBom<UserNoData>(path)?.UserNo ?? 0;
         if (IsPersistent(userNo)) return userNo;
-        if (userNo != 0) throw new IOException($"玩家 ID 文件无效：{path}");
+        if (!IsLegacyRecord(userNo)) throw new IOException($"玩家 ID 文件无效：{path}");
         return null;
     }
 
