@@ -15,7 +15,7 @@ namespace KartRider
     /// 管理后台的封禁与历史数据。
     ///
     ///   Profile\ipbans.json            IP 封禁表（按 IP 精确匹配）
-    ///   Profile\players_history.json   历史玩家（按昵称去重，登录/下线时更新）
+    ///   Profile\players_history.json   历史玩家（按固定 ID 记录，登录/下线时更新）
     ///
     /// 两个文件都是"读-改-写 + 临时文件原子替换"，用一把静态锁串行化。
     /// </summary>
@@ -30,6 +30,7 @@ namespace KartRider
 
         public sealed class PlayerRecord
         {
+            public uint userNo { get; set; }
             public string nick { get; set; }
             public string lastIp { get; set; }
             public List<string> ipHistory { get; set; } = new List<string>();
@@ -45,7 +46,7 @@ namespace KartRider
         private static readonly object Gate = new();
         private static Dictionary<string, PlayerRecord> _history;
         private static List<IpBan> _ipBans;
-        private static readonly HashSet<string> _online = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<uint> _online = new();
 
         private static string HistoryFile => Path.Combine(FileName.ProfileDir, "players_history.json");
         private static string IpBanFile => Path.Combine(FileName.ProfileDir, "ipbans.json");
@@ -80,10 +81,7 @@ namespace KartRider
             try
             {
                 Directory.CreateDirectory(FileName.ProfileDir);
-                string tmp = HistoryFile + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(_history, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
-                if (File.Exists(HistoryFile)) File.Delete(HistoryFile);
-                File.Move(tmp, HistoryFile);
+                JsonHelper.WriteAllTextAtomic(HistoryFile, JsonHelper.Serialize(_history), allowCopyFallback: false);
             }
             catch (Exception ex)
             {
@@ -144,14 +142,10 @@ namespace KartRider
         public static void OnLogin(string nick, string ip)
         {
             if (string.IsNullOrEmpty(nick)) return;
+            uint userNo = ClientManager.GetUserNO(nick);
             lock (Gate)
             {
-                var map = LoadHistory();
-                if (!map.TryGetValue(nick, out PlayerRecord rec))
-                {
-                    rec = new PlayerRecord { nick = nick };
-                    map[nick] = rec;
-                }
+                var rec = GetPlayerRecord(userNo, nick, create: true);
                 rec.nick = nick;
                 rec.lastIp = ip ?? "";
                 rec.ipHistory ??= new List<string>();
@@ -163,7 +157,7 @@ namespace KartRider
                 rec.lastLogin = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 rec.sessionStart = DateTime.Now;
                 rec.loginCount++;
-                _online.Add(nick);
+                _online.Add(userNo);
                 SaveHistory();
             }
         }
@@ -171,11 +165,13 @@ namespace KartRider
         public static void OnLogout(string nick)
         {
             if (string.IsNullOrEmpty(nick)) return;
+            uint userNo = PlayerIdentity.Find(nick);
+            if (userNo == 0) return;
             lock (Gate)
             {
-                var map = LoadHistory();
-                _online.Remove(nick);
-                if (map.TryGetValue(nick, out PlayerRecord rec))
+                _online.Remove(userNo);
+                var rec = GetPlayerRecord(userNo, nick, create: false);
+                if (rec != null)
                 {
                     rec.lastLogout = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                     if (rec.sessionStart != default)
@@ -187,6 +183,34 @@ namespace KartRider
                     SaveHistory();
                 }
             }
+        }
+
+        internal static void OnPlayerRenamed(uint userNo, string oldName, string newName)
+        {
+            lock (Gate)
+            {
+                var rec = GetPlayerRecord(userNo, oldName, create: false);
+                if (rec == null) return;
+                rec.nick = newName;
+                SaveHistory();
+            }
+        }
+
+        private static PlayerRecord GetPlayerRecord(uint userNo, string nickname, bool create)
+        {
+            var map = LoadHistory();
+            string key = $"id:{userNo}";
+            if (map.TryGetValue(key, out var record)) return record;
+            if (map.TryGetValue(nickname, out record) && record.userNo == 0)
+                map.Remove(nickname);
+            else if (create)
+                record = new PlayerRecord { nick = nickname };
+            else
+                return null;
+
+            record.userNo = userNo;
+            map[key] = record;
+            return record;
         }
 
         // ---------- IP 封禁 ----------
@@ -250,6 +274,8 @@ namespace KartRider
             lock (Gate)
             {
                 var map = LoadHistory();
+                foreach (var record in map.Values)
+                    if (record.userNo != 0) record.nick = PlayerIdentity.FindName(record.userNo) ?? record.nick;
                 IEnumerable<PlayerRecord> query = map.Values;
                 if (!string.IsNullOrWhiteSpace(q))
                 {
@@ -270,7 +296,7 @@ namespace KartRider
                     lastLogout = r.lastLogout,
                     loginCount = r.loginCount,
                     totalSeconds = r.totalSeconds,
-                    online = _online.Contains(r.nick ?? "")
+                    online = _online.Contains(r.userNo)
                 }).ToList();
                 return (total, items);
             }

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using KartRider.Logging;
+using Profile;
 using RiderData;
 
 namespace KartRider;
@@ -13,14 +14,14 @@ internal sealed class FavoriteRoomTracks
 {
     internal const string ManualTrackLocked = "星标随机已锁定选图。关闭方式：#星标随机 关闭。";
 
-    private readonly string _owner;
+    private readonly uint _owner;
     private readonly uint _originalTrack;
     private readonly uint _originalFixedTrack;
     private readonly RandomTrack.TrackCycle _cycle = new();
     private List<uint> _favorites;
     private bool _played;
 
-    private FavoriteRoomTracks(GameRoom room, string owner, List<uint> favorites)
+    private FavoriteRoomTracks(GameRoom room, uint owner, List<uint> favorites)
     {
         _owner = owner;
         _originalTrack = room.track;
@@ -49,7 +50,7 @@ internal sealed class FavoriteRoomTracks
                 case "关闭":
                 case "關閉":
                     if (current == null) return "星标随机尚未开启。";
-                    if (!isHost && !string.Equals(current._owner, player.Nickname, StringComparison.OrdinalIgnoreCase))
+                    if (!isHost && current._owner != PlayerIdentity.Find(player.Nickname))
                         return "只有房主或开启者可以刷新、关闭星标随机。";
                     if (action == "刷新") break;
                     if (busy) return "请回到房间后再关闭星标随机。";
@@ -64,10 +65,13 @@ internal sealed class FavoriteRoomTracks
             }
 
             List<uint> favorites;
-            string owner = current?._owner ?? player.Nickname;
+            uint ownerId;
+            string owner = current == null ? player.Nickname : PlayerIdentity.FindName(current._owner);
+            if (owner == null) return "找不到开启星标随机的玩家档案，房间选图保持不变。";
             try
             {
                 favorites = FavoriteItem.LoadTrackList(owner).GetAllTracks();
+                ownerId = current?._owner ?? ClientManager.GetUserNO(owner);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
@@ -84,7 +88,7 @@ internal sealed class FavoriteRoomTracks
 
             if (current == null)
             {
-                current = new FavoriteRoomTracks(room, owner, favorites);
+                current = new FavoriteRoomTracks(room, ownerId, favorites);
                 room.FavoriteTracks = current;
                 room.AiFixedTrack = false;
                 room.track = current._cycle.Pick(pool);

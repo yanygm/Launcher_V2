@@ -160,36 +160,56 @@ namespace Profile
                 return false;
             }
 
-            Entry entry = Cache.GetOrAdd(Nickname, _ => new Entry { Config = config, LoadedFromDisk = true });
-
+            Entry entry = Cache.GetOrAdd(Nickname, LoadEntry);
             lock (entry)
             {
+                if (entry.Config.UserNo != 0) config.UserNo = entry.Config.UserNo;
                 entry.Config = config;
+                return SaveEntry(Nickname, file, entry, allowCopyFallback: true);
+            }
+        }
 
-                if (!entry.LoadedFromDisk)
-                {
-                    // 档案从未成功读到过真实数据：拒绝写盘，避免把玩家存档洗成默认值
-                    Log.Warn($"[Profile] 拒绝保存 {Nickname}：当前档案未从磁盘成功加载（保护数据）");
-                    return false;
-                }
+        private static bool SaveEntry(string nickname, fileName file, Entry entry, bool allowCopyFallback)
+        {
+            if (!entry.LoadedFromDisk)
+            {
+                // 档案从未成功读到过真实数据：拒绝写盘，避免把玩家存档洗成默认值
+                Log.Warn($"[Profile] 拒绝保存 {nickname}：当前档案未从磁盘成功加载（保护数据）");
+                return false;
+            }
 
-                try
+            try
+            {
+                string json = JsonHelper.Serialize(entry.Config);
+                if (entry.LastJson != null && string.Equals(entry.LastJson, json, StringComparison.Ordinal) && File.Exists(file.config_path))
                 {
-                    string json = JsonHelper.Serialize(config);
-                    if (entry.LastJson != null && string.Equals(entry.LastJson, json, StringComparison.Ordinal) && File.Exists(file.config_path))
-                    {
-                        return true; // 内容未变化，跳过写盘
-                    }
-                    Metrics.Inc(ref Metrics.ProfileDiskWrites);
-                    JsonHelper.WriteAllTextAtomic(file.config_path, json);
-                    entry.LastJson = json;
-                    return true;
+                    return true; // 内容未变化，跳过写盘
                 }
-                catch (Exception ex)
-                {
-                    Log.Error($"[Profile] 保存档案失败 {Nickname}", ex);
-                    return false;
-                }
+                Metrics.Inc(ref Metrics.ProfileDiskWrites);
+                JsonHelper.WriteAllTextAtomic(file.config_path, json, allowCopyFallback);
+                entry.LastJson = json;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[Profile] 保存档案失败 {nickname}", ex);
+                return false;
+            }
+        }
+
+        internal static void EnsureUserNo(string nickname, uint userNo)
+        {
+            Entry entry = Cache.GetOrAdd(nickname, LoadEntry);
+            lock (entry)
+            {
+                if (entry.Config.UserNo == userNo) return;
+                if (entry.Config.UserNo != 0)
+                    throw new IOException($"玩家档案已有其他 ID：{nickname}");
+
+                entry.Config.UserNo = userNo;
+                if (SaveEntry(nickname, FileName.Load(nickname), entry, allowCopyFallback: false)) return;
+                entry.Config.UserNo = 0;
+                throw new IOException($"无法保存玩家 ID：{nickname}");
             }
         }
 

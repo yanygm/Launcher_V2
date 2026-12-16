@@ -14,8 +14,7 @@ namespace KartRider.Packet
             ClubInfo club = ClubStore.Get(clubId);
             using (OutPacket outPacket = new OutPacket("PrGetClubInfoPacket"))
             {
-                ClubMember applicant = club?.Waiting.Find(m => string.Equals(m.Nickname, session.Client.Nickname,
-                    System.StringComparison.OrdinalIgnoreCase));
+                ClubMember applicant = ClubStore.GetApplicant(club, session.Client.Nickname);
                 ClubPackets.WriteClubInfo(outPacket, club, applied: applicant != null);
                 outPacket.WriteDateTime(applicant?.JoinDate ?? System.DateTime.MinValue);
                 outPacket.WriteDateTime(System.DateTime.Now);

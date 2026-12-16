@@ -98,7 +98,8 @@ namespace KartRider
         internal static void WriteDonationHistory(OutPacket packet, ClubInfo club)
         {
             ClubDonation[] history = club?.Donations.Take(10).ToArray() ?? Array.Empty<ClubDonation>();
-            packet.WriteString(history.FirstOrDefault()?.Nickname ?? "");
+            ClubDonation last = history.FirstOrDefault();
+            packet.WriteString(last == null ? "" : PlayerIdentity.FindName(last.UserNo) ?? last.Nickname);
             packet.WriteInt(history.Length);
             foreach (var entry in history) packet.WriteDateTime(entry.Date);
             packet.WriteInt(history.Length);

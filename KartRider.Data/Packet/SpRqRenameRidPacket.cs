@@ -65,59 +65,56 @@ namespace KartRider.Packet
                 return true;
             }
 
-            if (Directory.Exists(filename.NicknameDir))
+            uint userNo;
+            lock (ClubStore.Gate)
             {
-                if (Directory.Exists(newfile))
+                if (!Directory.Exists(filename.NicknameDir) || Directory.Exists(newfile))
                 {
-                    using (OutPacket outPacket = new OutPacket("SpRpRenameRidPacket"))
-                    {
-                        outPacket.WriteInt(1);
-                        session.Client.Send(outPacket);
-                    }
+                    SendResult(session, 1);
+                    return true;
                 }
-                else
+
+                try
                 {
-                    Directory.Move(filename.NicknameDir, newfile);
-
-                    // 更新所有存储Nickname的地方为新昵称
-                    // 1. 更新 SessionGroup.Nickname
-                    session.Client.Nickname = newNickname;
-
-                    // 2. 更新 FileName.FileNames 的 key
-                    FileName.FileNames.TryRemove(oldNickname, out _);
-                    FileName.Load(newNickname);
-
-                    // 3. 更新 ClientManager.NicknameToUserNO
-                    ClientManager.UpdateNickname(oldNickname, newNickname);
-
-                    // 3.1 迁移Bingo缓存（面板、连线、次数一起跟到新昵称）
-                    Bingo.MigrateNickname(oldNickname, newNickname);
-
-                    // 4. 同步房间与UDP映射（防止改名后房间开局数据错乱、房间残留幽灵成员）
-                    RoomManager.OnNicknameChanged(oldNickname, newNickname);
-                    UdpServer.OnNicknameChanged(oldNickname, newNickname);
-
-                    // 5. 删除可能被意外重建的旧昵称目录
-                    string oldDir = Path.GetFullPath(Path.Combine(FileName.ProfileDir, oldNickname));
-                    if (Directory.Exists(oldDir))
+                    userNo = ClientManager.GetUserNO(oldNickname);
+                    if (!ClubStore.PreparePlayerRename(userNo, oldNickname))
                     {
-                        Directory.Delete(oldDir, true);
+                        SendResult(session, 1);
+                        return true;
                     }
-
-                    if (ProfileService.SettingConfig.Name == oldNickname)
-                    {
-                        ProfileService.SettingConfig.Name = newNickname;
-                        ProfileService.SaveSettings();
-                    }
-
-                    using (OutPacket outPacket = new OutPacket("SpRpRenameRidPacket"))
-                    {
-                        outPacket.WriteInt(0);
-                        session.Client.Send(outPacket);
-                    }
+                    TrackRankData.PreparePlayerRename(userNo, oldNickname);
+                    ClientManager.MovePlayerProfile(oldNickname, newNickname, filename.NicknameDir, newfile);
                 }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warn($"[Rename] 无法将 {oldNickname} 改为 {newNickname}：{ex.Message}");
+                    SendResult(session, 1);
+                    return true;
+                }
+
+                session.Client.Nickname = newNickname;
+                ClubStore.OnPlayerRenamed(userNo, oldNickname, newNickname);
             }
+
+            AdminHistory.OnPlayerRenamed(userNo, oldNickname, newNickname);
+            Bingo.MigrateNickname(oldNickname, newNickname);
+            RoomManager.OnNicknameChanged(oldNickname, newNickname);
+            MyRoomData.OnPlayerRenamed(oldNickname, newNickname);
+            UdpServer.OnNicknameChanged(oldNickname, newNickname);
+            if (ProfileService.SettingConfig.Name == oldNickname)
+            {
+                ProfileService.SettingConfig.Name = newNickname;
+                ProfileService.SaveSettings();
+            }
+            SendResult(session, 0);
             return true;
+        }
+
+        private static void SendResult(SessionGroup session, int result)
+        {
+            using var packet = new OutPacket("SpRpRenameRidPacket");
+            packet.WriteInt(result);
+            session.Client.Send(packet);
         }
     }
 }

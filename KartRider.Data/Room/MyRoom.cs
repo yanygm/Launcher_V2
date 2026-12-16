@@ -132,6 +132,28 @@ public class MyRoomData
         return removed;
     }
 
+    internal static void OnPlayerRenamed(string oldName, string newName)
+    {
+        lock (_lock)
+        {
+            if (MyRooms.Remove(oldName, out var ownedRoom))
+            {
+                MyRooms[newName] = ownedRoom;
+                foreach (string guest in ownedRoom.Players)
+                    if (guest != null) _memberToOwner[guest] = newName;
+            }
+            if (_memberToOwner.Remove(oldName, out string owner))
+            {
+                _memberToOwner[newName] = owner;
+                if (MyRooms.TryGetValue(owner, out var room))
+                {
+                    int slot = Array.IndexOf(room.Players, oldName);
+                    if (slot >= 0) room.Players[slot] = newName;
+                }
+            }
+        }
+    }
+
     private static bool RemoveMemberFromRoom(string owner, string member)
     {
         if (string.IsNullOrEmpty(owner) || string.IsNullOrEmpty(member))

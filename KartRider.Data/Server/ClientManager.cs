@@ -26,7 +26,6 @@ public static class ClientManager
     public static ConcurrentDictionary<string, uint> NicknameToUserNO = new(StringComparer.Ordinal);
     public static ConcurrentDictionary<uint, string> UserNOToNickname = new();
     private static readonly object SyncLock = new();
-    private static uint UserNO = 1;
 
     /// <summary>新连接建立时触发（StartGame 用它替代 netstat 轮询）。</summary>
     public static event Action<SessionGroup> ClientConnected;
@@ -112,7 +111,10 @@ public static class ClientManager
         }
         if (!string.IsNullOrEmpty(newNickname))
         {
+            // 改名时 MovePlayerProfile 已把同一个会话迁到新键，保留原登录记录。
+            bool existingBinding = _byNickname.TryGetValue(newNickname, out var mapped) && ReferenceEquals(mapped, group);
             _byNickname[newNickname] = group;
+            if (existingBinding) return;
             try
             {
                 string ip = AdminHistory.SplitIp(group.Client?.GetRemoteAddress());
@@ -278,12 +280,13 @@ public static class ClientManager
 
     // 下线通知的防抖序号：客户端切频道会先断 TCP 再重连，
     // 如果断线就立刻广播"下线"，好友列表会看到频繁的下线/上线闪烁。
-    private static readonly ConcurrentDictionary<string, int> _friendOfflineSeq = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<uint, long> _friendOfflineSeq = new();
+    private static long _nextFriendOfflineSeq;
 
     // 每个客户端"列表里已经有的 userNO"。客户端收到主动推送是**追加**语义
     // （实测：推 3 次就出现 3 个同名好友，只有客户端自己请求列表时才会整体重建），
     // 所以服务端绝不能反复推完整列表，只补对方还没有的那一条。
-    private static readonly ConcurrentDictionary<string, HashSet<uint>> _friendKnown = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<uint, HashSet<uint>> _friendKnown = new();
 
     internal static void MarkFriendListDelivered(string nickname, IEnumerable<uint> userNOs)
     {
@@ -291,7 +294,7 @@ public static class ClientManager
         {
             return;
         }
-        HashSet<uint> set = _friendKnown.GetOrAdd(nickname, _ => new HashSet<uint>());
+        HashSet<uint> set = _friendKnown.GetOrAdd(GetUserNO(nickname), _ => new HashSet<uint>());
         lock (set)
         {
             set.Clear();
@@ -340,7 +343,7 @@ public static class ClientManager
 
     private static bool IsFriendKnown(string nickname, uint userNO)
     {
-        if (!_friendKnown.TryGetValue(nickname, out HashSet<uint> set))
+        if (!_friendKnown.TryGetValue(GetUserNO(nickname), out HashSet<uint> set))
         {
             return false;
         }
@@ -352,7 +355,7 @@ public static class ClientManager
 
     private static void MarkFriendKnown(string nickname, uint userNO)
     {
-        HashSet<uint> set = _friendKnown.GetOrAdd(nickname, _ => new HashSet<uint>());
+        HashSet<uint> set = _friendKnown.GetOrAdd(GetUserNO(nickname), _ => new HashSet<uint>());
         lock (set)
         {
             set.Add(userNO);
@@ -373,15 +376,17 @@ public static class ClientManager
         {
             return;
         }
-        string nick = nickname;
+        uint userNo = PlayerIdentity.Find(nickname);
+        if (userNo == 0) return;
         if (online)
         {
-            _friendOfflineSeq.AddOrUpdate(nick, 0, (k, v) => v + 1);
-            BroadcastFriendState(nick, 1);
+            _friendOfflineSeq.TryRemove(userNo, out _);
+            BroadcastFriendState(userNo, nickname, 1);
             return;
         }
 
-        int seq = _friendOfflineSeq.AddOrUpdate(nick, 1, (k, v) => v + 1);
+        long seq = Interlocked.Increment(ref _nextFriendOfflineSeq);
+        _friendOfflineSeq[userNo] = seq;
         _ = Task.Run(async () =>
         {
             try
@@ -393,26 +398,21 @@ public static class ClientManager
                 return;
             }
             // 3 秒内又上线/又被踢过，序号会变，直接放弃这次下线通知
-            if (!_friendOfflineSeq.TryGetValue(nick, out int cur) || cur != seq)
+            if (!_friendOfflineSeq.TryRemove(new KeyValuePair<uint, long>(userNo, seq)))
             {
                 return;
             }
-            _friendOfflineSeq.TryRemove(nick, out _);
-            if (GetParent(nick) != null)
+            string currentName = PlayerIdentity.FindName(userNo);
+            if (currentName == null || GetParent(currentName) != null)
             {
                 return; // 已经重新登录（换频道），不发下线
             }
-            BroadcastFriendState(nick, 0);
+            BroadcastFriendState(userNo, currentName, 0);
         });
     }
 
-    private static void BroadcastFriendState(string nickname, ushort state)
+    private static void BroadcastFriendState(uint userNO, string nickname, ushort state)
     {
-        uint userNO = GetUserNO(nickname);
-        if (userNO == 0)
-        {
-            return;
-        }
         foreach (SessionGroup group in new List<SessionGroup>(GetClients()))
         {
             string other = group?.Client?.Nickname;
@@ -564,8 +564,7 @@ public static class ClientManager
                 return existingUserNO;
             }
 
-            // 原实现 UserNO++ 非原子，并发登录可能拿到同一个号
-            uint newUserNO = UserNO++;
+            uint newUserNO = PlayerIdentity.GetOrCreate(Nickname);
             NicknameToUserNO[Nickname] = newUserNO;
             UserNOToNickname[newUserNO] = Nickname;
             return newUserNO;
@@ -581,6 +580,17 @@ public static class ClientManager
         return null;
     }
 
+    internal static void MovePlayerProfile(string oldName, string newName, string oldPath, string newPath)
+    {
+        lock (SyncLock)
+        {
+            PlayerIdentity.MoveProfile(oldName, newName, oldPath, newPath);
+            FileName.Forget(oldName);
+            FileName.Forget(newName);
+            UpdateNickname(oldName, newName);
+        }
+    }
+
     public static void UpdateNickname(string oldNickname, string newNickname)
     {
         if (string.IsNullOrEmpty(oldNickname) || string.IsNullOrEmpty(newNickname))
@@ -590,12 +600,8 @@ public static class ClientManager
 
         lock (SyncLock)
         {
-            if (!NicknameToUserNO.TryGetValue(oldNickname, out uint userNO))
-                return;
-
-            if (NicknameToUserNO.ContainsKey(newNickname))
-                return;
-
+            uint userNO = PlayerIdentity.Find(newNickname);
+            if (userNO == 0) return;
             NicknameToUserNO.TryRemove(oldNickname, out _);
             NicknameToUserNO[newNickname] = userNO;
             UserNOToNickname[userNO] = newNickname;

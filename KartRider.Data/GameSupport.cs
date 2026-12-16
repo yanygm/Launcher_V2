@@ -745,7 +745,7 @@ namespace KartRider
                     outPacket.WriteString(club.Name);
                     outPacket.WriteInt(club.Logo);
                     outPacket.WriteInt(club.Line);
-                    ClubMember self = club.Members.Find(m => string.Equals(m.Nickname, Nickname, StringComparison.OrdinalIgnoreCase));
+                    ClubMember self = ClubStore.GetMember(club, Nickname);
                     outPacket.WriteShort(self == null ? (short)0 : (short)self.Grade);
                     outPacket.WriteString(ClubStore.LeaderOf(club));
                     outPacket.WriteInt(club.Members.Count);

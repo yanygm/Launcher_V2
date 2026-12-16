@@ -187,6 +187,25 @@ namespace KartRider
             lock (Gate) { States.Remove(roomId); }
         }
 
+        internal static void OnPlayerRenamed(int roomId, string oldName, string newName)
+        {
+            lock (Gate)
+            {
+                if (!States.TryGetValue(roomId, out var state)) return;
+                if (state.StarterNick == oldName) state.StarterNick = newName;
+                RenamePoint(state.Points);
+                RenamePoint(state.RaceParticipants);
+                if (state.LastRound != null) RenamePoint(state.LastRound.Points);
+                if (state.Participants.Remove(oldName)) state.Participants.Add(newName);
+                if (state.Returned.Remove(oldName)) state.Returned.Add(newName);
+            }
+
+            void RenamePoint(Dictionary<string, int> values)
+            {
+                if (values.Remove(oldName, out int value)) values[newName] = value;
+            }
+        }
+
         /// <summary>开局瞬间记录本局参赛者（昵称 + 队伍），用于把中途掉线的人判为未完成。</summary>
         public static void OnRaceStart(GameRoom room)
         {

@@ -34,7 +34,7 @@ namespace KartRider.Packet
             if (packet == null) return true;
             // 原实现是 &&（且），空昵称只要版本匹配就会放行，随后 Length 空引用；
             // 这里改为 ||，任一条件不满足即拒绝。
-            if (string.IsNullOrEmpty(packet.Nickname)
+            if (!ClientSession.IsSafeNickname(packet.Nickname)
                 || (ProfileService.SettingConfig.ClientVersion != 0
                     && packet.ClientVersion != ProfileService.SettingConfig.ClientVersion))
             {

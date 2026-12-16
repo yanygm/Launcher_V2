@@ -19,6 +19,7 @@ public class TrackRank
 
 public static class TrackRankData
 {
+    private static readonly object Gate = new();
 	public static Dictionary<byte, string> SpeedTypes = new Dictionary<byte, string> { { 0, "普通" }, { 1, "快速" }, { 2, "高速" }, { 3, "慢速" }, { 4, "无限" }, { 5, "CGS" }, { 6, "真·无限" }, { 7, "标准" }, { 8, "标准" } };
 	public static Dictionary<byte, string> GameTypes = new Dictionary<byte, string> { { 0, "个人赛" }, { 1, "组队赛" } };
 
@@ -107,14 +108,17 @@ public static class TrackRankData
         hasLegacy = File.Exists(oldPath);
 
         var merged = new List<TrackRank>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<(uint UserNo, string LegacyName, ushort Kart, uint Time)>();
         foreach (TrackRank rank in ReadRanks(newPath).Concat(ReadRanks(oldPath)))
         {
             if (rank == null)
             {
                 continue;
             }
-            string key = $"{rank.Nickname}|{rank.UserNO}|{rank.Kart}|{rank.Time}";
+            bool identified = PlayerIdentity.IsPersistent(rank.UserNO);
+            if (identified)
+                rank.Nickname = PlayerIdentity.FindName(rank.UserNO) ?? rank.Nickname;
+            var key = (rank.UserNO, identified ? null : rank.Nickname, rank.Kart, rank.Time);
             if (seen.Add(key))
             {
                 merged.Add(rank);
@@ -130,7 +134,7 @@ public static class TrackRankData
         {
             Directory.CreateDirectory(FileName.Load_TrackRank);
         }
-        File.WriteAllText(NewRankPath(track, speedType, gameType), JsonHelper.Serialize(ranks));
+        JsonHelper.WriteAllTextAtomic(NewRankPath(track, speedType, gameType), JsonHelper.Serialize(ranks), allowCopyFallback: false);
         string oldPath = OldRankPath(track, speedType, gameType);
         if (File.Exists(oldPath))
         {
@@ -168,12 +172,17 @@ public static class TrackRankData
 
     public static void AddTrackRank(uint track, byte SpeedType, byte GameType, TrackRank newRank)
     {
+        lock (Gate) AddTrackRankCore(track, SpeedType, GameType, newRank);
+    }
+
+    private static void AddTrackRankCore(uint track, byte SpeedType, byte GameType, TrackRank newRank)
+    {
         List<TrackRank> trackRanks = LoadRanks(track, SpeedType, GameType, out bool hasLegacy);
 
         if (!ProfileService.SettingConfig.SoloRank)
         {
             // 每人只保留最好一条：已有更快成绩就不再记录
-            var best = trackRanks.Where(t => t.Nickname == newRank.Nickname).OrderBy(t => t.Time).FirstOrDefault();
+            var best = trackRanks.FirstOrDefault(t => IsPlayer(t, newRank.UserNO, newRank.Nickname));
             if (best != null)
             {
                 if (newRank.Time >= best.Time)
@@ -184,7 +193,7 @@ public static class TrackRankData
                     }
                     return;
                 }
-                trackRanks.RemoveAll(t => t.Nickname == newRank.Nickname);
+                trackRanks.RemoveAll(t => IsPlayer(t, newRank.UserNO, newRank.Nickname));
             }
         }
 
@@ -219,9 +228,10 @@ public static class TrackRankData
         }
 
         uint best = 0;
+        uint userNo = PlayerIdentity.Find(nickname);
         foreach (TrackRank rank in LoadRanks(track, speedType, gameType, out _))
         {
-            if (rank == null || rank.Time == 0 || !string.Equals(rank.Nickname, nickname, StringComparison.Ordinal))
+            if (rank == null || rank.Time == 0 || !IsPlayer(rank, userNo, nickname))
             {
                 continue;
             }
@@ -231,6 +241,30 @@ public static class TrackRankData
             }
         }
         return best;
+    }
+
+    private static bool IsPlayer(TrackRank rank, uint userNo, string nickname) =>
+        PlayerIdentity.IsPersistent(rank.UserNO) ? rank.UserNO == userNo : rank.Nickname == nickname;
+
+    // 改名前固定旧成绩的归属；固定 ID 的记录显示时直接解析当前昵称。
+    internal static void PreparePlayerRename(uint userNo, string nickname)
+    {
+        lock (Gate)
+        {
+            if (!Directory.Exists(FileName.Load_TrackRank)) return;
+            foreach (string path in Directory.EnumerateFiles(FileName.Load_TrackRank, "*.json"))
+            {
+                var ranks = ReadRanks(path);
+                bool changed = false;
+                foreach (var rank in ranks)
+                {
+                    if (rank == null || PlayerIdentity.IsPersistent(rank.UserNO) || rank.Nickname != nickname) continue;
+                    rank.UserNO = userNo;
+                    changed = true;
+                }
+                if (changed) JsonHelper.WriteAllTextAtomic(path, JsonHelper.Serialize(ranks), allowCopyFallback: false);
+            }
+        }
     }
 
     public static (uint min, uint sec, uint mil) GetTimeSpan(uint time)

@@ -510,6 +510,7 @@ public static class RoomManager
         if (_playerRoomMap.TryRemove(oldNickname, out int roomId))
         {
             _playerRoomMap[newNickname] = roomId;
+            RoomScore.OnPlayerRenamed(roomId, oldNickname, newNickname);
         }
 
         // 2. 更新房间内成员对象的昵称与 Ready 键（成员对象与 _IDs 引用同一实例，同步 _slots 即可）
@@ -533,6 +534,9 @@ public static class RoomManager
             {
                 room.Ready[newNickname] = ready;
             }
+            if (room.Heartbeat.TryRemove(oldNickname, out int heartbeat)) room.Heartbeat[newNickname] = heartbeat;
+            if (room.StartControlTemplate.TryRemove(oldNickname, out byte[] template)) room.StartControlTemplate[newNickname] = template;
+            if (room.RpKarts.TryRemove(oldNickname, out var kart)) room.RpKarts[newNickname] = kart;
         }
     }
 

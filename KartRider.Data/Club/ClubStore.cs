@@ -12,6 +12,7 @@ namespace KartRider
     public class ClubMember
     {
         public uint UserNo { get; set; }
+        public bool HasPersistentUserNo { get; set; }
         public string Nickname { get; set; } = "";
         // RP 不落盘：玩家 RP 是实时属性，发包时从 ProfileService 读取真实资料，
         // 这里若存快照会随玩家打比赛/升级而过期。
@@ -27,6 +28,7 @@ namespace KartRider
 
     public class ClubDonation
     {
+        public uint UserNo { get; set; }
         public string Nickname { get; set; } = "";
         public DateTime Date { get; set; }
     }
@@ -266,6 +268,27 @@ namespace KartRider
                     club.Members.RemoveAll(m => m == null || string.IsNullOrEmpty(m.Nickname));
                     club.Waiting.RemoveAll(m => m == null || string.IsNullOrEmpty(m.Nickname));
                     club.Donations.RemoveAll(d => d == null);
+                    foreach (ClubMember member in club.Members.Concat(club.Waiting))
+                    {
+                        if (member.HasPersistentUserNo)
+                        {
+                            member.Nickname = PlayerIdentity.FindName(member.UserNo) ?? member.Nickname;
+                        }
+                        else if (ClientSession.IsSafeNickname(member.Nickname)
+                            && File.Exists(Path.Combine(FileName.ProfileDir, member.Nickname, "Launcher.json")))
+                        {
+                            // 旧号仅是会话序号。只按已有档案的昵称迁移，不能凭旧号认领成员。
+                            try
+                            {
+                                member.UserNo = PlayerIdentity.GetOrCreate(member.Nickname);
+                                member.HasPersistentUserNo = true;
+                            }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                            {
+                                Log.Warn($"[ClubStore] 暂不能为 {member.Nickname} 迁移固定 ID：{ex.Message}");
+                            }
+                        }
+                    }
                     if (string.IsNullOrEmpty(club.Name)) club.Name = "club";
                     var leader = club.Members.Find(m => m.Grade == 5)
                         ?? club.Members.Find(m => SameName(m.Nickname, club.Leader))
@@ -389,7 +412,9 @@ namespace KartRider
             if (string.IsNullOrEmpty(nickname)) return null;
             lock (Gate)
             {
-                return Data.Clubs.Find(club => GetMember(club, nickname) != null);
+                var clubs = Data.Clubs;
+                uint userNo = PlayerIdentity.Find(nickname);
+                return clubs.Find(club => club.Members.Exists(m => IsPlayer(m, nickname, userNo)));
             }
         }
 
@@ -407,7 +432,64 @@ namespace KartRider
         public static ClubMember GetMember(ClubInfo club, string nickname)
         {
             if (club == null || string.IsNullOrEmpty(nickname)) return null;
-            return club.Members.Find(m => string.Equals(m.Nickname, nickname, StringComparison.OrdinalIgnoreCase));
+            uint userNo = PlayerIdentity.Find(nickname);
+            return club.Members.Find(m => IsPlayer(m, nickname, userNo));
+        }
+
+        private static bool IsPlayer(ClubMember member, string nickname, uint userNo) =>
+            member.HasPersistentUserNo ? userNo != 0 && member.UserNo == userNo : SameName(member.Nickname, nickname);
+
+        // 改名之前先把固定 ID 写入涉及的俱乐部。即使在移动玩家目录之后中断，也能按 ID 恢复昵称。
+        internal static bool PreparePlayerRename(uint userNo, string nickname)
+        {
+            lock (Gate)
+            {
+                foreach (ClubInfo club in Data.Clubs)
+                {
+                    var entries = club.Members.Concat(club.Waiting).Where(m => IsPlayer(m, nickname, userNo)).ToArray();
+                    var donations = club.Donations.Where(d => d.UserNo == 0 && SameName(d.Nickname, nickname)).ToArray();
+                    if (entries.Length == 0 && donations.Length == 0) continue;
+                    foreach (var member in entries)
+                    {
+                        member.UserNo = userNo;
+                        member.HasPersistentUserNo = true;
+                    }
+                    foreach (var donation in donations) donation.UserNo = userNo;
+                    if (!Save(club)) return false;
+                }
+                return true;
+            }
+        }
+
+        internal static void OnPlayerRenamed(uint userNo, string oldName, string newName)
+        {
+            lock (Gate)
+            {
+                foreach (ClubInfo club in Data.Clubs.ToArray())
+                {
+                    bool membersChanged = RenameIn(club.Members);
+                    bool waitingChanged = RenameIn(club.Waiting);
+                    if (!membersChanged && !waitingChanged) continue;
+
+                    club.Leader = LeaderOf(club);
+                    if (Save(club, invalidateOnFailure: false, waitingChanged: waitingChanged) && membersChanged)
+                        SyncProfile(newName, club);
+                }
+            }
+
+            bool RenameIn(List<ClubMember> members)
+            {
+                bool changed = false;
+                foreach (ClubMember member in members)
+                {
+                    if (!IsPlayer(member, oldName, userNo)) continue;
+                    member.Nickname = newName;
+                    member.UserNo = userNo;
+                    member.HasPersistentUserNo = true;
+                    changed = true;
+                }
+                return changed;
+            }
         }
 
         /// <summary>玩家待审批的俱乐部；每个玩家只允许有一条待审批申请。</summary>
@@ -416,8 +498,17 @@ namespace KartRider
             if (string.IsNullOrEmpty(nickname)) return null;
             lock (Gate)
             {
-                return Data.Clubs.Find(club => club.Waiting.Exists(member => SameName(member.Nickname, nickname)));
+                var clubs = Data.Clubs;
+                uint userNo = PlayerIdentity.Find(nickname);
+                return clubs.Find(club => club.Waiting.Exists(member => IsPlayer(member, nickname, userNo)));
             }
+        }
+
+        internal static ClubMember GetApplicant(ClubInfo club, string nickname)
+        {
+            if (club == null || string.IsNullOrEmpty(nickname)) return null;
+            uint userNo = PlayerIdentity.Find(nickname);
+            return club.Waiting.Find(member => IsPlayer(member, nickname, userNo));
         }
 
         /// <summary>玩家已申请但尚未审批通过的俱乐部列表。</summary>
@@ -425,11 +516,13 @@ namespace KartRider
         {
             var result = new List<ClubInfo>();
             if (string.IsNullOrEmpty(nickname)) return result;
-            foreach (ClubInfo club in Data.Clubs)
+            var clubs = Data.Clubs;
+            uint userNo = PlayerIdentity.Find(nickname);
+            foreach (ClubInfo club in clubs)
             {
                 foreach (ClubMember waiting in club.Waiting)
                 {
-                    if (string.Equals(waiting.Nickname, nickname, StringComparison.OrdinalIgnoreCase))
+                    if (IsPlayer(waiting, nickname, userNo))
                     {
                         result.Add(club);
                         break;
@@ -603,6 +696,7 @@ namespace KartRider
                 club.Members.Add(new ClubMember
                 {
                     UserNo = ClientManager.GetUserNO(nickname),
+                    HasPersistentUserNo = true,
                     Nickname = nickname,
                     Grade = 5,
                     JoinDate = DateTime.Now,
@@ -635,16 +729,7 @@ namespace KartRider
                 if (club == null) return ClubJoinResult.NotFound;
                 if (GetByNickname(nickname) != null) return ClubJoinResult.AlreadyMember;
                 if (HasLeaveCooldown(nickname)) return ClubJoinResult.LeaveCooldown;
-                foreach (ClubInfo other in Data.Clubs)
-                {
-                    foreach (ClubMember waiting in other.Waiting)
-                    {
-                        if (string.Equals(waiting.Nickname, nickname, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return ClubJoinResult.AlreadyApplied;
-                        }
-                    }
-                }
+                if (GetPendingApplication(nickname) != null) return ClubJoinResult.AlreadyApplied;
                 if (club.Members.Count >= club.MaxMembers) return ClubJoinResult.Full;
                 if (club.AutoJoin == 0 && club.Waiting.Count >= WaitingCapacity) return ClubJoinResult.WaitingFull;
 
@@ -652,6 +737,7 @@ namespace KartRider
                 var member = new ClubMember
                 {
                     UserNo = userNo,
+                    HasPersistentUserNo = true,
                     Nickname = nickname,
                     Grade = club.AutoJoin == 0 ? 1 : 2,
                     JoinDate = DateTime.Now,
@@ -676,7 +762,8 @@ namespace KartRider
             lock (Gate)
             {
                 ClubInfo club = Get(clubId);
-                return club != null && club.Waiting.RemoveAll(m => SameName(m.Nickname, nickname)) != 0
+                uint userNo = PlayerIdentity.Find(nickname);
+                return club != null && club.Waiting.RemoveAll(m => IsPlayer(m, nickname, userNo)) != 0
                     && Save(club, waitingChanged: true);
             }
         }
@@ -762,7 +849,7 @@ namespace KartRider
                 ClubMember member = GetMember(club, nickname);
                 if (member == null) return false;
                 club.Members.Remove(member);
-                bool waitingChanged = club.Waiting.RemoveAll(m => SameName(m.Nickname, nickname)) != 0;
+                bool waitingChanged = club.Waiting.RemoveAll(m => IsPlayer(m, nickname, member.UserNo)) != 0;
 
                 bool dissolved = club.Members.Count == 0;
                 if (dissolved)
@@ -1001,7 +1088,12 @@ namespace KartRider
                     return 14;
                 club.Bank += units;
                 member.Donated += units;
-                club.Donations.Insert(0, new ClubDonation { Nickname = member.Nickname, Date = DateTime.Now });
+                club.Donations.Insert(0, new ClubDonation
+                {
+                    UserNo = ClientManager.GetUserNO(nickname),
+                    Nickname = member.Nickname,
+                    Date = DateTime.Now
+                });
                 if (club.Donations.Count > 10) club.Donations.RemoveAt(10);
                 bool saved = SavePurchase(club, nickname, config, cost);
                 remaining = config.Rider.Lucci;

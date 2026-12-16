@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using KartRider.Common.Data;
 
@@ -110,6 +111,9 @@ namespace Profile
 
     public class ProfileConfig
     {
+        [JsonInclude]
+        public uint UserNo { get; internal set; }
+
         public ProfileConfig()
         {
             this.ServerSetting = new ServerSetting();
