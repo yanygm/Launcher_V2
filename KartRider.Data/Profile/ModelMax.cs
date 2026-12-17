@@ -80,6 +80,8 @@ public static class ModelMax
     <kart id='1632' name='粉红马拉松 迅' modelMaxX='0.80061' modelMaxY='0.93701' />
     <kart id='1636' name='光明骑士 迅' modelMaxX='0.7504' modelMaxY='0.9518' />
     <kart id='1640' name='阿斯特拉：钻石 迅' modelMaxX='0.796232' modelMaxY='1.143804' />
+    <kart id='1644' name='耀竹飞车 迅' modelMaxX='0.76' modelMaxY='1.05' />
+    <kart id='1647' name='红羊车 迅' modelMaxX='0.79' modelMaxY='1.04' />
 </ModelMax>";
 
     private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
