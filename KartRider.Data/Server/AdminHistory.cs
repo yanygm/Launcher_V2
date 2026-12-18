@@ -185,6 +185,22 @@ namespace KartRider
             }
         }
 
+        /// <summary>
+        /// 俱乐部成员列表用：读取该昵称最近一次登录/下线时间（没有记录返回 null）。
+        /// </summary>
+        public static (DateTime? Login, DateTime? Logout) GetLastLoginLogout(string nickname)
+        {
+            if (string.IsNullOrEmpty(nickname)) return (null, null);
+            uint userNo = PlayerIdentity.Find(nickname);
+            if (userNo == 0) return (null, null);
+            lock (Gate)
+            {
+                PlayerRecord rec = GetPlayerRecord(userNo, nickname, create: false);
+                if (rec == null) return (null, null);
+                return (ParseTime(rec.lastLogin), ParseTime(rec.lastLogout));
+            }
+        }
+
         internal static void OnPlayerRenamed(uint userNo, string oldName, string newName)
         {
             lock (Gate)
