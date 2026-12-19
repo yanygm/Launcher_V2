@@ -2866,6 +2866,15 @@ public static class MultyPlayer
             winnerTeam = 0;
         }
 
+        // 组队竞速/道具（含 RP、双人组队）的「完胜」：胜方全员完赛且包揽所有胜方名次在对手之前。
+        // 尾段 34 字节只在完胜时把首字节写 1，其余保持 0，避免照抄官服日志里的未初始化残片导致客户端卡死。
+        bool teamRace = GameModes.IsTeamSpeed(room.GameType) || GameModes.IsTeamItem(room.GameType);
+        bool perfectWin = teamRace && PerfectWin.IsPerfectWin(members, ranking, timeData, winnerTeam);
+        if (perfectWin)
+        {
+            Log.Info($"[Perfect][完胜] 队伍 {winnerTeam} 全员完赛且全员名次领先对手");
+        }
+
         // 自动计分：把本局结果交给计分器（个人累计名次分 / 组队累计胜场）
         RoomScore.OnRoundEnd(room, members, ranking, timeData, winnerTeam);
 
@@ -3075,6 +3084,11 @@ public static class MultyPlayer
                 outPacket.WriteByte(1);
                 outPacket.WriteByte((byte)Math.Min(byte.MaxValue, (long)room.DeathMatchRedScore + room.DeathMatchBlueScore));
                 outPacket.WriteBytes(new byte[31]);
+            }
+            else if (teamRace)
+            {
+                outPacket.WriteByte(perfectWin ? (byte)1 : (byte)0);
+                outPacket.WriteBytes(new byte[33]);
             }
             else
             {
