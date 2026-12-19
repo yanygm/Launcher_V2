@@ -21,6 +21,9 @@ internal static class PerfectWin
 
         foreach (RoomMember member in members)
         {
+            // _IDs 固定 8 格：空槽位是 null，锁定的空槽位是 Close，都不是本局参赛者。
+            if (member == null || member is Close)
+                continue;
             if (!TryGetMember(member, out int id, out byte team) || team == 0)
                 return false;
             if (team == winnerTeam)
