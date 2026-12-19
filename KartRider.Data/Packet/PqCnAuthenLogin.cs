@@ -41,6 +41,8 @@ namespace KartRider.Packet
                 Log.Warn($"[Login] 拒绝登录：昵称='{packet.Nickname}' 版本={packet.ClientVersion}");
                 return true;
             }
+            // 昵称即使曾被改名弃用，再次用于登录也视为新玩家，不能沿用旧名的改名前重定向。
+            PlayerIdentity.ClearRenamedAlias(packet.Nickname);
             SessionGroup dupOldGroup = null;
             if (ClientManager.HasClientWithNickname(packet.Nickname))
             {

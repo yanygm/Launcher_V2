@@ -36,6 +36,7 @@ namespace Profile
 
         public static ProfileConfig GetProfileConfig(string Nickname)
         {
+            Nickname = PlayerIdentity.ResolveNickname(Nickname);
             if (string.IsNullOrEmpty(Nickname))
             {
                 return new ProfileConfig();
@@ -149,6 +150,7 @@ namespace Profile
 
         internal static bool TrySave(string Nickname, ProfileConfig config)
         {
+            Nickname = PlayerIdentity.ResolveNickname(Nickname);
             if (string.IsNullOrEmpty(Nickname) || config == null)
             {
                 return false;
@@ -197,14 +199,15 @@ namespace Profile
             }
         }
 
-        internal static void EnsureUserNo(string nickname, uint userNo)
+        internal static void EnsureUserNo(string nickname, uint userNo, bool replaceExisting = false)
         {
+            nickname = PlayerIdentity.ResolveNickname(nickname);
             Entry entry = Cache.GetOrAdd(nickname, LoadEntry);
             lock (entry)
             {
                 if (entry.Config.UserNo == userNo) return;
                 uint previous = entry.Config.UserNo;
-                if (!PlayerIdentity.IsLegacyRecord(previous))
+                if (!replaceExisting && !PlayerIdentity.IsLegacyRecord(previous))
                     throw new IOException($"玩家档案已有其他 ID：{nickname}");
 
                 entry.Config.UserNo = userNo;
@@ -216,6 +219,7 @@ namespace Profile
 
         public static void Load(string Nickname)
         {
+            Nickname = PlayerIdentity.ResolveNickname(Nickname);
             if (string.IsNullOrEmpty(Nickname))
             {
                 return;

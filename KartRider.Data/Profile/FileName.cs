@@ -410,7 +410,14 @@ namespace Profile
             {
                 return null;
             }
-            return FileNames.GetOrAdd(nickname, Create);
+            // 改名后的旧昵称继续解析到新档案，绝不按旧昵称重新建目录。
+            string resolved = PlayerIdentity.ResolveNickname(nickname);
+            fileName file = FileNames.GetOrAdd(resolved, Create);
+            if (!string.Equals(resolved, nickname, StringComparison.Ordinal))
+            {
+                FileNames[nickname] = file;
+            }
+            return file;
         }
 
         private static fileName Create(string nickname)

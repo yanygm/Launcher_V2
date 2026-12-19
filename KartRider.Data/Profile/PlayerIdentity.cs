@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using KartRider;
+using KartRider.Logging;
 
 namespace Profile;
 
@@ -13,6 +15,11 @@ internal static class PlayerIdentity
     private static readonly object Gate = new();
     private static readonly Dictionary<string, uint> ByName = new(StringComparer.Ordinal);
     private static readonly Dictionary<uint, string> ById = new();
+    // 改名后旧昵称 → 新昵称。改名后的残留引用（缓存、延迟保存等）继续指向新档案，
+    // 不会在旧昵称下重新创建目录或 Launcher.json；旧昵称再次登录时清除该映射作为新玩家。
+    private static readonly Dictionary<string, string> RenamedTo = new(StringComparer.Ordinal);
+    // 重复 ID 且暂时无法自动重新分配的昵称；下次登录时再分配新 ID。
+    private static readonly HashSet<string> DuplicateNames = new(StringComparer.Ordinal);
     private static string _loadedRoot;
     private static uint _next;
 
@@ -24,12 +31,42 @@ internal static class PlayerIdentity
     // 本版仅为旧本地存档保留昵称匹配；下版移除。
     internal static bool IsLegacyRecord(uint userNo) => userNo < FirstUserNo;
 
+    /// <summary>把改名前的旧昵称解析到当前昵称（没有改名记录则原样返回）。</summary>
+    internal static string ResolveNickname(string nickname)
+    {
+        if (string.IsNullOrEmpty(nickname)) return nickname;
+        lock (Gate)
+        {
+            string current = nickname;
+            for (int i = 0; i < 16 && RenamedTo.TryGetValue(current, out string next) && next != current; i++)
+            {
+                current = next;
+            }
+            return current;
+        }
+    }
+
+    /// <summary>昵称被重新登录使用时，清除它作为“旧昵称”的重定向。</summary>
+    internal static void ClearRenamedAlias(string nickname)
+    {
+        if (string.IsNullOrEmpty(nickname)) return;
+        lock (Gate)
+        {
+            if (!RenamedTo.Remove(nickname)) return;
+            // 重新使用旧昵称时清掉别名缓存，让它按新玩家重新建目录/新档案。
+            FileName.Forget(nickname);
+            ProfileService.Forget(nickname);
+        }
+    }
+
     internal static uint Find(string nickname)
     {
         lock (Gate)
         {
             Load();
-            return ByName.GetValueOrDefault(nickname);
+            if (ByName.TryGetValue(nickname, out uint userNo)) return userNo;
+            string resolved = ResolveNickname(nickname);
+            return ByName.GetValueOrDefault(resolved);
         }
     }
 
@@ -55,16 +92,28 @@ internal static class PlayerIdentity
                 ProfileService.EnsureUserNo(nickname, userNo);
                 return userNo;
             }
+            if (RenamedTo.ContainsKey(nickname))
+            {
+                // 改名后的残留引用仍属于改名后的玩家；只有登录入口会先清除别名。
+                string current = ResolveNickname(nickname);
+                if (ByName.TryGetValue(current, out uint redirected))
+                {
+                    ProfileService.EnsureUserNo(current, redirected);
+                    return redirected;
+                }
+            }
 
+            bool duplicate = DuplicateNames.Contains(nickname);
             var profile = FileName.Load(nickname);
             // Windows 对路径末尾的点/空格等可能按已有目录解析，不能覆盖它的 ID。
-            if (ReadProfileNumber(profile.NicknameDir) != null)
+            if (!duplicate && ReadProfileNumber(profile.NicknameDir) != null)
                 throw new IOException($"玩家目录已分配 ID：{nickname}");
 
             if (_next >= int.MaxValue) throw new InvalidOperationException("玩家 ID 已用完");
             userNo = _next;
             WriteNumber(Path.Combine(_loadedRoot, CounterFile), ++_next);
-            ProfileService.EnsureUserNo(nickname, userNo);
+            ProfileService.EnsureUserNo(nickname, userNo, replaceExisting: duplicate);
+            DuplicateNames.Remove(nickname);
             ByName.Add(nickname, userNo);
             ById.Add(userNo, nickname);
             return userNo;
@@ -78,9 +127,37 @@ internal static class PlayerIdentity
             uint userNo = GetOrCreate(oldName);
             if (ByName.ContainsKey(newName)) throw new IOException($"目标昵称已分配 ID：{newName}");
             Directory.Move(oldPath, newPath);
+            if (Directory.Exists(oldPath))
+            {
+                // 兜底：改名后旧档案目录必须消失，避免下次扫描又把旧昵称当成独立玩家。
+                try
+                {
+                    Directory.Delete(oldPath, true);
+                    Log.Warn($"[Rename] 已清理旧档案目录残留: {oldPath}");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Error($"[Rename] 旧档案目录未能删除: {oldPath}", ex);
+                }
+            }
+            if (!File.Exists(Path.Combine(newPath, "Launcher.json")))
+            {
+                throw new IOException($"改名后缺少玩家档案：{newName}");
+            }
+
             ByName.Remove(oldName);
             ByName.Add(newName, userNo);
             ById[userNo] = newName;
+            DuplicateNames.Remove(oldName);
+            DuplicateNames.Remove(newName);
+
+            // 旧名 → 新名；同时修正指向旧名的旧别名链，避免新名自身仍被旧映射覆盖。
+            RenamedTo.Remove(newName);
+            foreach (string key in RenamedTo.Where(pair => pair.Value == oldName).Select(pair => pair.Key).ToArray())
+            {
+                RenamedTo[key] = newName;
+            }
+            RenamedTo[oldName] = newName;
         }
     }
 
@@ -91,6 +168,8 @@ internal static class PlayerIdentity
 
         ByName.Clear();
         ById.Clear();
+        RenamedTo.Clear();
+        DuplicateNames.Clear();
         _next = FirstUserNo;
         if (Directory.Exists(root))
         {
@@ -102,13 +181,47 @@ internal static class PlayerIdentity
                     throw new IOException($"玩家 ID 文件无效：{counter}");
                 _next = Math.Max(FirstUserNo, Math.Max(stored.UserNo, stored.PreviousNext));
             }
+
+            var entries = new List<(string Nickname, uint UserNo, DateTime Created)>();
             foreach (string dir in Directory.EnumerateDirectories(root))
             {
                 if (ReadProfileNumber(dir) is not uint userNo) continue;
-                string nickname = Path.GetFileName(dir);
-                if (!ById.TryAdd(userNo, nickname)) throw new IOException($"重复的玩家 ID：{userNo}");
-                ByName.Add(nickname, userNo);
+                entries.Add((Path.GetFileName(dir), userNo, Directory.GetCreationTimeUtc(dir)));
                 _next = Math.Max(_next, userNo + 1);
+            }
+
+            // 正常情况 ID 唯一。出现重复通常是复制了玩家目录 / 同时开了两个启动器抢到同一个号：
+            // 保留创建时间最新的目录的原 ID；创建时间较早的目录立即分配新 ID，并同步递增
+            // NextUserNo.json，确保后续新玩家不会再拿到同一个号。
+            foreach (var group in entries.GroupBy(e => e.UserNo))
+            {
+                var ordered = group
+                    .OrderByDescending(e => e.Created)
+                    .ThenBy(e => e.Nickname, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                (string Nickname, uint UserNo, DateTime Created) keep = ordered[0];
+                ById[keep.UserNo] = keep.Nickname;
+                ByName[keep.Nickname] = keep.UserNo;
+                foreach (var dup in ordered.Skip(1))
+                {
+                    uint oldNo = dup.UserNo;
+                    try
+                    {
+                        if (_next >= int.MaxValue) throw new InvalidOperationException("玩家 ID 已用完");
+                        uint newNo = _next;
+                        WriteNumber(counter, newNo + 1);
+                        _next = newNo + 1;
+                        ProfileService.EnsureUserNo(dup.Nickname, newNo, replaceExisting: true);
+                        ByName[dup.Nickname] = newNo;
+                        ById[newNo] = dup.Nickname;
+                        Log.Error($"[PlayerIdentity] 重复的玩家 ID {oldNo}：保留最新创建 {keep.Nickname}，{dup.Nickname} 已重新分配 ID {newNo}（NextUserNo={_next}）");
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                    {
+                        DuplicateNames.Add(dup.Nickname);
+                        Log.Error($"[PlayerIdentity] 重复的玩家 ID {oldNo}：保留最新创建 {keep.Nickname}，{dup.Nickname} 暂时无法重新分配（下次登录再试）: {ex.Message}");
+                    }
+                }
             }
         }
         _loadedRoot = root;

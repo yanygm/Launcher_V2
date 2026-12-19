@@ -556,6 +556,7 @@ public static class ClientManager
         {
             return 0;
         }
+        Nickname = PlayerIdentity.ResolveNickname(Nickname);
 
         lock (SyncLock)
         {
