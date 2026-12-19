@@ -190,13 +190,14 @@ internal static class PlayerIdentity
                 _next = Math.Max(_next, userNo + 1);
             }
 
-            // 正常情况 ID 唯一。出现重复通常是复制了玩家目录 / 同时开了两个启动器抢到同一个号：
-            // 保留创建时间最新的目录的原 ID；创建时间较早的目录立即分配新 ID，并同步递增
+            // 正常情况 ID 唯一。出现重复通常是复制了玩家目录 / 同时开了两个启动器抢到同一个号，
+            // 或者改名后旧昵称目录被重新创建（创建时间反而晚于新昵称目录）：
+            // 保留创建时间最早的目录的原 ID；其余目录立即分配新 ID，并同步递增
             // NextUserNo.json，确保后续新玩家不会再拿到同一个号。
             foreach (var group in entries.GroupBy(e => e.UserNo))
             {
                 var ordered = group
-                    .OrderByDescending(e => e.Created)
+                    .OrderBy(e => e.Created)
                     .ThenBy(e => e.Nickname, StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 (string Nickname, uint UserNo, DateTime Created) keep = ordered[0];
@@ -214,12 +215,12 @@ internal static class PlayerIdentity
                         ProfileService.EnsureUserNo(dup.Nickname, newNo, replaceExisting: true);
                         ByName[dup.Nickname] = newNo;
                         ById[newNo] = dup.Nickname;
-                        Log.Error($"[PlayerIdentity] 重复的玩家 ID {oldNo}：保留最新创建 {keep.Nickname}，{dup.Nickname} 已重新分配 ID {newNo}（NextUserNo={_next}）");
+                        Log.Error($"[PlayerIdentity] 重复的玩家 ID {oldNo}：保留最早创建 {keep.Nickname}，{dup.Nickname} 已重新分配 ID {newNo}（NextUserNo={_next}）");
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                     {
                         DuplicateNames.Add(dup.Nickname);
-                        Log.Error($"[PlayerIdentity] 重复的玩家 ID {oldNo}：保留最新创建 {keep.Nickname}，{dup.Nickname} 暂时无法重新分配（下次登录再试）: {ex.Message}");
+                        Log.Error($"[PlayerIdentity] 重复的玩家 ID {oldNo}：保留最早创建 {keep.Nickname}，{dup.Nickname} 暂时无法重新分配（下次登录再试）: {ex.Message}");
                     }
                 }
             }
