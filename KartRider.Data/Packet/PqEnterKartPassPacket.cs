@@ -29,7 +29,10 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrEnterKartPassPacket"))
             {
-                outPacket.WriteHexString("00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00");
+                QuestProgress.WritePassStatus(session.UserNo, outPacket);
+                outPacket.WriteInt(1);
+                outPacket.WriteInt(0);
+                outPacket.WriteInt(0);
                 session.Client.Send(outPacket);
             }
             return true;

@@ -67,8 +67,7 @@ namespace ExcData
             public List<Level12> List;
         }
 
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedLevel12> Level12Cache =
-            new System.Collections.Concurrent.ConcurrentDictionary<string, CachedLevel12>(StringComparer.Ordinal);
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, CachedLevel12> Level12Cache = new();
 
         /// <summary>
         /// 按文件时间戳缓存的 Level12 列表。
@@ -82,7 +81,8 @@ namespace ExcData
                 return new List<Level12>();
             }
 
-            var filename = FileName.Load(Nickname);
+            uint userNo = PlayerIdentity.FindCurrent(Nickname);
+            var filename = FileName.Load(userNo);
             string path = filename?.Level12Data_LoadFile;
             if (string.IsNullOrEmpty(path))
             {
@@ -101,7 +101,7 @@ namespace ExcData
             {
             }
 
-            if (Level12Cache.TryGetValue(Nickname, out CachedLevel12 cached)
+            if (Level12Cache.TryGetValue(userNo, out CachedLevel12 cached)
                 && string.Equals(cached.Path, path, StringComparison.OrdinalIgnoreCase)
                 && cached.Stamp == stamp)
             {
@@ -118,7 +118,7 @@ namespace ExcData
                 list = JsonHelper.DeserializeNoBom<List<Level12>>(path) ?? new List<Level12>();
             }
 
-            Level12Cache[Nickname] = new CachedLevel12 { Path = path, Stamp = stamp, List = list };
+            Level12Cache[userNo] = new CachedLevel12 { Path = path, Stamp = stamp, List = list };
             return list;
         }
 
@@ -127,7 +127,7 @@ namespace ExcData
         {
             if (!string.IsNullOrEmpty(Nickname))
             {
-                Level12Cache.TryRemove(Nickname, out _);
+                Level12Cache.TryRemove(PlayerIdentity.FindCurrent(Nickname), out _);
             }
         }
 

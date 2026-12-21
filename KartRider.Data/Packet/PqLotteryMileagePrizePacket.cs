@@ -30,7 +30,7 @@ namespace KartRider.Packet
             // IDA: PqLotteryMileagePrizePacket = int + byte
             if (inPacket.Available >= 4) inPacket.ReadInt();
             if (inPacket.Available >= 1) inPacket.ReadByte();
-            var bingo = Bingo.Get(session.Client.Nickname);
+            var bingo = Bingo.Get(session.UserNo);
             Log.Info($"[Bingo {DateTime.Now:HH:mm:ss.fff}] [{session.Client.Nickname}] 领取奖励 PqLotteryMileagePrizePacket，重置面板（原已连线={bingo.CompletedLines.Count}）");
             using (OutPacket outPacket = new OutPacket("PrLotteryMileagePrizePacket"))
             {

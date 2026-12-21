@@ -420,6 +420,8 @@ namespace Profile
             return file;
         }
 
+        internal static fileName Load(uint userNo) => Load(PlayerIdentity.FindName(userNo));
+
         private static fileName Create(string nickname)
         {
             var filename = new fileName();

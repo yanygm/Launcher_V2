@@ -32,7 +32,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             if (roomId == -1)
             {
                 Log.Info($"TryGetRoomId Failed, Parent.Client.Nickname = {Parent.Client.Nickname}");
@@ -59,7 +59,7 @@ namespace KartRider.Packet
             if (p != null)
             {
                 // 按昵称移除（内部自动判别竞技位/观战位），避免 slotId 过期删不到人
-                var player = RoomManager.RemovePlayerByNickname(roomId, p.Nickname);
+                var player = RoomManager.RemovePlayer(roomId, p.SlotId, p.UserNo, p.Session);
                 try
                 {
                     if (p.Session?.Client != null)

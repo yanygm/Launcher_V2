@@ -31,7 +31,7 @@ namespace KartRider.Packet
             {
                 outPacket.WriteInt(1);
                 outPacket.WriteInt(1);
-                GameSupport.PrQuestUX2ndPacket(outPacket);
+                QuestProgress.WriteList(session.UserNo, outPacket);
                 session.Client.Send(outPacket);
             }
             return true;

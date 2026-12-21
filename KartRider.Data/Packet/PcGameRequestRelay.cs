@@ -27,7 +27,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(session.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(session.UserNo);
             var room = RoomManager.GetRoom(roomId);
             if (room == null)
             {

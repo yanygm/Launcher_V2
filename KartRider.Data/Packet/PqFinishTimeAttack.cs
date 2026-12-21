@@ -36,6 +36,10 @@ namespace KartRider.Packet
             inPacket.ReadInt(); //碰撞次数
             var finishConfig = ProfileService.GetProfileConfig(session.Client.Nickname);
             finishConfig.Rider.Time = inPacket.ReadUInt();
+            uint playedTrack = session.QuestTimeAttackTrack;
+            session.QuestTimeAttackTrack = 0;
+            if (playedTrack != 0 && RewardType <= 1 && GameModes.IsValidFinishTime(finishConfig.Rider.Time))
+                QuestProgress.RecordTimeAttack(session, playedTrack);
             var finishReward = TimeReward.FinishReward(RewardType);
             finishConfig.Rider.RP += finishReward.RP;
             finishConfig.Rider.Lucci += finishReward.Lucci;
@@ -76,7 +80,7 @@ namespace KartRider.Packet
             }
             TrackRankData.AddTrackRank(finishConfig.Rider.Track, finishConfig.Rider.SpeedType, finishConfig.Rider.GameType, new TrackRank
             {
-                UserNO = ClientManager.GetUserNO(session.Client.Nickname),
+                UserNO = session.UserNo,
                 Nickname = session.Client.Nickname,
                 Kart = ProfileService.GetProfileConfig(session.Client.Nickname).RiderItem.Set_Kart,
                 Time = finishConfig.Rider.Time

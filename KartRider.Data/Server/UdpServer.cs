@@ -32,8 +32,8 @@ namespace KartRider
         private volatile bool _isRunning;
         private readonly object _lockObj = new object();
 
-        private static readonly ConcurrentDictionary<string, UdpPeer> udpClients = new(StringComparer.Ordinal);
-        private static readonly ConcurrentDictionary<string, long> udpLastActivity = new(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<uint, UdpPeer> udpClients = new();
+        private static readonly ConcurrentDictionary<uint, long> udpLastActivity = new();
 
         /// <summary>
         /// 这些包允许「走 UDP 也交给内置处理器」。
@@ -241,8 +241,8 @@ namespace KartRider
             uint hash = p.ReadUInt();
             var packetValue = (PacketName)p.ReadUInt();
 
-            string nickname = "";
-            ClientManager.UserNOToNickname.TryGetValue(accountID, out nickname);
+            SessionGroup session = ClientManager.GetParent(accountID);
+            string nickname = session?.Client?.Nickname;
 
             if (!string.IsNullOrEmpty(nickname))
             {
@@ -253,15 +253,15 @@ namespace KartRider
             bool p2p = false;
             if (!string.IsNullOrEmpty(nickname))
             {
-                UdpPeer peer = GetOrCreatePeer(nickname, clientEP, hash);
+                UdpPeer peer = GetOrCreatePeer(accountID, nickname, clientEP, hash);
                 peer.LastSeen = Environment.TickCount64;
-                udpLastActivity[nickname] = peer.LastSeen;
+                udpLastActivity[accountID] = peer.LastSeen;
                 p2p = peer.P2P;
                 // 开局等待期：收到任意 UDP 包也算“客户端在线/已就绪”
-                RoomManager.MarkPlayerPacket(nickname);
+                RoomManager.MarkPlayerPacket(accountID);
 
                 // 开局等待期：每个 UDP 包都算一次「在线确认」（客户端加载期约 1~6 秒一个 echo）
-                RoomManager.MarkPlayerHeartbeat(nickname);
+                RoomManager.MarkPlayerHeartbeat(accountID);
             }
 
             if (PacketDispatcher.Dispatch(typeof(UdpServer), packetValue, p, receiveBuffer, clientEP, this))
@@ -272,7 +272,7 @@ namespace KartRider
             // 结算/续局类包：改走「TCP 语义」再派发一次内置处理器（详见 UdpBuiltInForward 的注释）。
             if (UdpBuiltInForward.Contains(packetValue) && !string.IsNullOrEmpty(nickname))
             {
-                SessionGroup udpGroup = ClientManager.GetParent(nickname);
+                SessionGroup udpGroup = session;
                 if (udpGroup != null)
                 {
                     var builtInContext = new PacketContext
@@ -323,18 +323,18 @@ namespace KartRider
 
                     if (!string.IsNullOrEmpty(nickname))
                     {
-                        int roomId = RoomManager.TryGetRoomId(nickname);
+                        int roomId = RoomManager.TryGetRoomId(accountID);
                         var room = RoomManager.GetRoom(roomId);
-                        if (room?.Ready != null && room.Ready.ContainsKey(nickname) && room.Ready[nickname] == false)
+                        if (room?.Ready != null && room.Ready.TryGetValue(accountID, out bool ready) && !ready)
                         {
-                            room.Ready[nickname] = success;
+                            room.Ready[accountID] = success;
                         }
                     }
                     break;
                 }
                 case PacketName.GameSlotPacket:
                 {
-                    int roomId = RoomManager.TryGetRoomId(nickname);
+                    int roomId = RoomManager.TryGetRoomId(accountID);
                     var room = RoomManager.GetRoom(roomId);
                     byte[] data = p.ReadBytes(p.Available);
                     if (room != null)
@@ -343,7 +343,7 @@ namespace KartRider
                         uint tick = data.Length >= 24 ? BitConverter.ToUInt32(data, 20) : 0;
                         foreach (RoomMember member in room._slots)
                         {
-                            if (member is Player player && player.Nickname != nickname)
+                            if (member is Player player && player.UserNo != accountID)
                             {
                                 RelayTo(player, member, data, packetValue, hash, p2p, tick);
                             }
@@ -360,13 +360,13 @@ namespace KartRider
                 }
                 case PacketName.RoomSlotPacket:
                 {
-                    string owner = MyRoomData.GetRoomOwnerByNickname(nickname);
+                    uint owner = MyRoomData.GetRoomOwner(session?.UserNo ?? 0);
                     byte[] data = p.ReadBytes(p.Available);
-                    if (!string.IsNullOrEmpty(owner))
+                    if (owner != 0)
                     {
-                        foreach (string member in MyRoomData.GetRoomPlayers(owner))
+                        foreach (uint member in MyRoomData.GetRoomPlayers(owner))
                         {
-                            if (string.IsNullOrEmpty(member) || string.Equals(member, nickname, StringComparison.OrdinalIgnoreCase))
+                            if (member == accountID)
                                 continue;
 
                             var target = GetUdp(member);
@@ -377,7 +377,7 @@ namespace KartRider
 
                             uint pHash = target.Item2 == 0 ? hash : target.Item2;
                             using OutPacket outPacket = new OutPacket();
-                            outPacket.WriteUInt(ClientManager.GetUserNO(member));
+                            outPacket.WriteUInt(member);
                             outPacket.WriteUInt(pHash);
                             outPacket.WriteUInt((uint)packetValue);
                             outPacket.WriteBytes(data);
@@ -394,7 +394,7 @@ namespace KartRider
 
         private void RelayTo(Player player, RoomMember member, byte[] data, PacketName packetValue, uint senderHash, bool senderP2P, uint tick)
         {
-            var target = GetUdp(player.Nickname);
+            var target = GetUdp(player.UserNo);
             if (target.Item1 == null)
             {
                 return;
@@ -406,7 +406,7 @@ namespace KartRider
 
             uint pHash = target.Item2 == 0 ? senderHash : target.Item2;
             using OutPacket outPacket = new OutPacket();
-            outPacket.WriteUInt(ClientManager.GetUserNO(player.Nickname));
+            outPacket.WriteUInt(player.UserNo);
             outPacket.WriteUInt(pHash);
             outPacket.WriteUInt((uint)packetValue);
             outPacket.WriteBytes(data);
@@ -427,9 +427,9 @@ namespace KartRider
             BeginSend(outPacket, target.Item1);
         }
 
-        private UdpPeer GetOrCreatePeer(string nickname, IPEndPoint clientEP, uint hash)
+        private UdpPeer GetOrCreatePeer(uint userNo, string nickname, IPEndPoint clientEP, uint hash)
         {
-            if (udpClients.TryGetValue(nickname, out UdpPeer peer))
+            if (udpClients.TryGetValue(userNo, out UdpPeer peer))
             {
                 peer.EndPoint = clientEP;
                 peer.Hash = hash;
@@ -462,7 +462,7 @@ namespace KartRider
                 Log.Debug($"[{_serverName}] 解析 {nickname} 的 UDP 端点失败: {ex.Message}");
             }
 
-            return udpClients.GetOrAdd(nickname, created);
+            return udpClients.GetOrAdd(userNo, created);
         }
 
         public bool BeginSend(OutPacket outPacket, IPEndPoint endPoint)
@@ -533,14 +533,17 @@ namespace KartRider
             return v == 0 ? 1u : v;
         }
 
-        public static (IPEndPoint, uint, bool) GetUdp(string nickname)
+        public static (IPEndPoint, uint, bool) GetUdp(string nickname) => GetUdp(PlayerIdentity.FindCurrent(nickname));
+
+        internal static (IPEndPoint, uint, bool) GetUdp(uint userNo)
         {
-            if (!string.IsNullOrEmpty(nickname) && udpClients.TryGetValue(nickname, out UdpPeer peer) && peer.EndPoint != null)
+            if (udpClients.TryGetValue(userNo, out UdpPeer peer) && peer.EndPoint != null)
             {
                 return (peer.EndPoint, peer.Hash, peer.P2P);
             }
 
-            var profile = string.IsNullOrEmpty(nickname) ? null : ProfileService.GetProfileConfig(nickname);
+            string nickname = PlayerIdentity.FindName(userNo);
+            var profile = nickname == null ? null : ProfileService.GetProfileConfig(nickname);
             if (profile?.Rider == null)
             {
                 return (null, 0, false);
@@ -553,42 +556,23 @@ namespace KartRider
             return (new IPEndPoint(client.Address, profile.Rider.UdpPort), 0, false);
         }
 
-        public static long GetUdpIdle(string nickname, long now)
+        public static long GetUdpIdle(string nickname, long now) => GetUdpIdle(PlayerIdentity.FindCurrent(nickname), now);
+
+        internal static long GetUdpIdle(uint userNo, long now)
         {
-            if (string.IsNullOrEmpty(nickname))
-            {
-                return long.MaxValue;
-            }
-            if (udpLastActivity.TryGetValue(nickname, out long last))
+            if (udpLastActivity.TryGetValue(userNo, out long last))
             {
                 return now - last;
             }
             return long.MaxValue;
         }
 
-        public static void RemoveClient(string nickname)
-        {
-            if (string.IsNullOrEmpty(nickname))
-            {
-                return;
-            }
-            udpClients.TryRemove(nickname, out _);
-            udpLastActivity.TryRemove(nickname, out _);
-        }
+        public static void RemoveClient(string nickname) => RemoveClient(PlayerIdentity.FindCurrent(nickname));
 
-        public static void OnNicknameChanged(string oldNickname, string newNickname)
+        internal static void RemoveClient(uint userNo)
         {
-            if (string.IsNullOrEmpty(oldNickname) || string.IsNullOrEmpty(newNickname) || oldNickname == newNickname)
-                return;
-
-            if (udpClients.TryRemove(oldNickname, out UdpPeer peer))
-            {
-                udpClients[newNickname] = peer;
-            }
-            if (udpLastActivity.TryRemove(oldNickname, out long lastActivity))
-            {
-                udpLastActivity[newNickname] = lastActivity;
-            }
+            udpClients.TryRemove(userNo, out _);
+            udpLastActivity.TryRemove(userNo, out _);
         }
 
         public static int PeerCount => udpClients.Count;

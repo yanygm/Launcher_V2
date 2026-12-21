@@ -32,7 +32,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             var room = RoomManager.GetRoom(roomId);
             if (room == null)
             {
@@ -49,7 +49,7 @@ namespace KartRider.Packet
                 {
                     byte[] tpl = new byte[raw.Length];
                     Buffer.BlockCopy(raw, 0, tpl, 0, raw.Length);
-                    room.StartControlTemplate[Parent.Client.Nickname] = tpl;
+                    room.StartControlTemplate[Parent.UserNo] = tpl;
                 }
                 // 注意：这里必须调 Start() —— 它是「arm 就绪等待 → 4 秒后下发 state=1」的唯一入口。
                 // 11-17 00:12 曾在开局包发出后跳过这一步，结果客户端卡在起步线永远等不到 3-2-1。
@@ -61,7 +61,7 @@ namespace KartRider.Packet
                 // 抓包：客户端在 state 后额外写了一个保留字节，真正的完赛时间在下一处 uint。
                 // 旧实现直接 ReadUInt() 会读到 time<<8，结算显示的用时/名次全部偏移。
                 var time = ReadFinishTime(iPacket);
-                var player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+                var player = RoomManager.GetPlayer(roomId, Parent.UserNo);
                 if (GameModes.IsChallenger(room.GameType))
                 {
                     if (player != null)
@@ -70,47 +70,46 @@ namespace KartRider.Packet
                     }
                     return true;
                 }
-                if (player != null)
+                int settleEpoch;
+                lock (room.Sync)
                 {
-                    using (OutPacket oPacket = new OutPacket("GameRaceTimePacket"))
+                    if (!room.Started || room.StartTicks == 0 || room.SettleTriggered) return true;
+                    if (player != null)
                     {
+                        using var oPacket = new OutPacket("GameRaceTimePacket");
                         oPacket.WriteInt(player.ID);
                         oPacket.WriteUInt(time);
                         BroadCast(roomId, oPacket);
+                        room.TimeData.TryAdd(player.ID, time);
+                        Log.Info($"GameControlPacket, ID = {player.ID}, Time = {time}");
                     }
-                    room.TimeData.TryAdd(player.ID, time);
-                    Log.Info($"GameControlPacket, ID = {player.ID}, Time = {time}");
-                }
-                if (room.EndTicks == 0)
-                {
-                    // 夺旗赛/死斗按服务端计时结算：个别客户端提前上报完赛不能直接结束比赛
-                    if (GameModes.IsScoreMode(room.GameType))
+                    bool scoreMode = GameModes.IsScoreMode(room.GameType);
+                    if (room.EndTicks == 0)
                     {
-                        Log.Debug($"[Mode] 房间 {roomId} 积分制比赛忽略提前完赛上报（{time}ms）");
-                        return true;
-                    }
-                    room.SnapshotMembers = DeepCopyMembers(room._IDs); // 结束瞬间拍快照
-                    room.EndTicks = ConvertTick() + 10000;
-                    using (OutPacket oPacket = new OutPacket("GameControlPacket"))
-                    {
+                        // 夺旗赛/死斗按服务端计时结算，提前上报不能启动结算。
+                        if (scoreMode)
+                        {
+                            Log.Debug($"[Mode] 房间 {roomId} 积分制比赛忽略提前完赛上报（{time}ms）");
+                            return true;
+                        }
+                        if (player == null) return true;
+                        room.SnapshotMembers = DeepCopyMembers(room._IDs);
+                        room.EndTicks = ConvertTick() + 10000;
+                        using var oPacket = new OutPacket("GameControlPacket");
                         oPacket.WriteInt(3);
                         oPacket.WriteUInt(room.EndTicks);
                         BroadCast(roomId, oPacket, Parent.Client.Nickname);
+                        Set_settleTrigger(room);
+                        return true;
                     }
-                    Set_settleTrigger(room);
+                    if (!scoreMode) return true;
+                    settleEpoch = room.RaceEpoch;
                 }
-                else if (GameModes.IsScoreMode(room.GameType))
-                {
-                    // 官方抓包：服务端发 GameControl(3) 后客户端回报 state=2，服务端立即结算。
-                    // 不等待定时器，否则客户端会赶在结算包到达前把结算界面建好（比分 0:0）。
-                    SettleRoom(room);
-                }
+                // 积分制比赛在服务端发 state=3 后收到客户端回报，立即结算。
+                SettleRoom(room, settleEpoch);
             }
             return true;
         }
-
-        /// <summary>合理完赛用时区间：5 秒 ~ 4 小时（计时赛专用短图可能只有 7 秒左右）。</summary>
-        static bool PlausibleTime(uint t) => t >= 5000u && t <= 4u * 60 * 60 * 1000;
 
         /// <summary>
         /// 读取 GameControlPacket(state=2) 的完赛时间。
@@ -133,7 +132,7 @@ namespace KartRider.Packet
             }
 
             uint direct = BitConverter.ToUInt32(raw, pos);
-            if (PlausibleTime(direct))
+            if (GameModes.IsValidFinishTime(direct))
             {
                 iPacket.Skip(4);
                 return direct;
@@ -143,7 +142,7 @@ namespace KartRider.Packet
             if (raw.Length >= pos + 5)
             {
                 uint shifted = BitConverter.ToUInt32(raw, pos + 1);
-                if (PlausibleTime(shifted))
+                if (GameModes.IsValidFinishTime(shifted))
                 {
                     iPacket.Skip(5);
                     return shifted;

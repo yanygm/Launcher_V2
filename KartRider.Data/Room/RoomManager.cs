@@ -13,7 +13,7 @@ public static class RoomManager
 {
     // 存储所有房间（键：房间ID，值：房间实例）
     public static ConcurrentDictionary<int, GameRoom> _rooms = new ConcurrentDictionary<int, GameRoom>();
-    private static ConcurrentDictionary<string, int> _playerRoomMap = new ConcurrentDictionary<string, int>();
+    private static readonly ConcurrentDictionary<uint, int> _playerRoomMap = new();
     private static int _nextRoomId = 1; // 下一个可用的房间ID（自增确保唯一）
     private const int PageSize = 10; // 每页10个
 
@@ -55,13 +55,13 @@ public static class RoomManager
     /// <summary>
     /// 开局等待期：任意客户端包都视为“客户端已进入加载/存活”，用于替代不可靠的 UDP 同步信号。
     /// </summary>
-    public static void MarkPlayerPacket(string nickname)
+    public static void MarkPlayerPacket(uint userNo)
     {
-        if (string.IsNullOrEmpty(nickname))
+        if (userNo == 0)
         {
             return;
         }
-        if (!_playerRoomMap.TryGetValue(nickname, out int roomId))
+        if (!_playerRoomMap.TryGetValue(userNo, out int roomId))
         {
             return;
         }
@@ -70,9 +70,9 @@ public static class RoomManager
         {
             return;
         }
-        if (room.Ready.TryGetValue(nickname, out bool ready) && !ready)
+        if (room.Ready.TryGetValue(userNo, out bool ready) && !ready)
         {
-            room.Ready[nickname] = true;
+            room.Ready[userNo] = true;
         }
 
     }
@@ -82,13 +82,13 @@ public static class RoomManager
     /// 判定已经放宽为「TCP 或 UDP 有一个包就通过」，这里只负责计数，供日志和兜底使用。
     /// 注意：实测 UDP 几乎全走 39311，39312(P2P) 基本没流量，所以一次周期通常只 +1。
     /// </summary>
-    public static void MarkPlayerHeartbeat(string nickname)
+    public static void MarkPlayerHeartbeat(uint userNo)
     {
-        if (string.IsNullOrEmpty(nickname))
+        if (userNo == 0)
         {
             return;
         }
-        if (!_playerRoomMap.TryGetValue(nickname, out int roomId))
+        if (!_playerRoomMap.TryGetValue(userNo, out int roomId))
         {
             return;
         }
@@ -97,9 +97,9 @@ public static class RoomManager
         {
             return;
         }
-        if (room.Heartbeat.TryGetValue(nickname, out int hb))
+        if (room.Heartbeat.TryGetValue(userNo, out int hb))
         {
-            room.Heartbeat[nickname] = hb + 1;
+            room.Heartbeat[userNo] = hb + 1;
         }
     }
 
@@ -201,22 +201,22 @@ public static class RoomManager
     /// 不清理的话第二次建房 TryAdd 必然失败，AddPlayer 返回 255，
     /// 建房处理器拿不到槽位就会静默 return（客户端收不到回包 → 卡死/崩溃）。
     /// </summary>
-    private static void DetachPreviousRoom(string nickname, int targetRoomId)
+    private static void DetachPreviousRoom(uint userNo, string nickname, int targetRoomId)
     {
         if (string.IsNullOrEmpty(nickname))
             return;
-        if (!_playerRoomMap.TryRemove(nickname, out int oldRoomId))
+        if (!_playerRoomMap.TryRemove(userNo, out int oldRoomId))
             return;
         if (oldRoomId == targetRoomId)
         {
             // 同一房间重复入座：必须先清掉残留的同名旧槽，否则会变成两个同名 Player
             int sameSlot;
-            try { sameSlot = GetPlayerSlotId(oldRoomId, nickname); }
+            try { sameSlot = GetPlayerSlotId(oldRoomId, userNo); }
             catch (NullReferenceException) { return; }
             if (sameSlot >= 0)
             {
                 Log.Debug($"[AddPlayer] {nickname} 同房间重复入座，先清理旧槽位 {sameSlot}");
-                RemovePlayer(oldRoomId, (byte)sameSlot, nickname);
+                RemovePlayer(oldRoomId, (byte)sameSlot, userNo);
             }
             return;
         }
@@ -228,7 +228,7 @@ public static class RoomManager
         int slotId;
         try
         {
-            slotId = GetPlayerSlotId(oldRoomId, nickname);
+            slotId = GetPlayerSlotId(oldRoomId, userNo);
         }
         catch (NullReferenceException)
         {
@@ -237,7 +237,7 @@ public static class RoomManager
         }
         if (slotId >= 0)
         {
-            RemovePlayer(oldRoomId, (byte)slotId, nickname);
+            RemovePlayer(oldRoomId, (byte)slotId, userNo);
         }
     }
 
@@ -246,11 +246,11 @@ public static class RoomManager
     public static byte AddDuoPlayer(int roomId, string nickname, int playerType, SessionGroup client)
     {
         var room = GetRoom(roomId);
-        if (room == null || string.IsNullOrEmpty(nickname))
+        if (room == null || client?.UserNo is null or 0)
             return 255;
         // 可能残留上一次房间的映射（异常退出/换房），先清掉再注册
-        DetachPreviousRoom(nickname, roomId);
-        if (!_playerRoomMap.TryAdd(nickname, roomId))
+        DetachPreviousRoom(client.UserNo, nickname, roomId);
+        if (!_playerRoomMap.TryAdd(client.UserNo, roomId))
         {
             Log.Info($"[DuoAdd] {nickname} 注册房间 {roomId} 失败");
             return 255;
@@ -269,7 +269,7 @@ public static class RoomManager
             return added;
         }
         Log.Info($"[DuoAdd] {nickname} 入座失败（room={roomId}, slots full?）");
-        _playerRoomMap.TryRemove(nickname, out _);
+        RemoveRoomMapping(client.UserNo, roomId);
         return 255;
     }
 
@@ -301,25 +301,25 @@ public static class RoomManager
             team = 2;
         }
 
-        if (room == null || string.IsNullOrEmpty(nickname))
+        if (room == null || client?.UserNo is null or 0)
             return 255;
 
         // 可能残留上一次房间的映射（异常退出/换房/房主没走完离开流程），先清掉再注册，
         // 否则第二次建房时 TryAdd 必然失败 → AddPlayer 返回 255 → 客户端拿不到回包而卡死
-        DetachPreviousRoom(nickname, roomId);
+        DetachPreviousRoom(client.UserNo, nickname, roomId);
 
         // 去重：严格区分大小写，TryAdd 原子操作（并发下同一昵称只会有一个成功）
-        if (!_playerRoomMap.TryAdd(nickname, roomId))
+        if (!_playerRoomMap.TryAdd(client.UserNo, roomId))
         {
             // 先清一次残留同名槽位再重试；仍失败才放弃（绝不拆整个房间）
-            int dupSlot = GetPlayerSlotId(roomId, nickname);
+            int dupSlot = GetPlayerSlotId(roomId, client.UserNo);
             if (dupSlot >= 0)
             {
                 Log.Debug($"[AddPlayer] {nickname} 房间 {roomId} 内已有同名槽位 {dupSlot}，先清理");
-                RemovePlayer(roomId, (byte)dupSlot, nickname);
-                _playerRoomMap.TryRemove(nickname, out _);
+                RemovePlayer(roomId, (byte)dupSlot, client.UserNo);
+                RemoveRoomMapping(client.UserNo, roomId);
             }
-            if (!_playerRoomMap.TryAdd(nickname, roomId))
+            if (!_playerRoomMap.TryAdd(client.UserNo, roomId))
             {
                 Log.Debug($"[AddPlayer] {nickname} 注册房间 {roomId} 失败（其它房间残留映射）");
                 return 255;
@@ -342,7 +342,7 @@ public static class RoomManager
         }
 
         // 添加失败，回滚 playerRoomMap
-        _playerRoomMap.TryRemove(nickname, out _);
+        RemoveRoomMapping(client.UserNo, roomId);
 
         // 添加失败检查房间是否为空，是则立即删除
         RemoveRoom(room);
@@ -350,9 +350,12 @@ public static class RoomManager
         return 255;
     }
 
-    public static int GetPlayerSlotId(int roomId, string nickname)
+    public static int GetPlayerSlotId(int roomId, string nickname) =>
+        GetPlayerSlotId(roomId, PlayerIdentity.FindCurrent(nickname));
+
+    internal static int GetPlayerSlotId(int roomId, uint userNo)
     {
-        if (string.IsNullOrEmpty(nickname))
+        if (userNo == 0)
             return -1;
 
         // 1. 检查房间是否存在
@@ -361,18 +364,15 @@ public static class RoomManager
 
         // 2. 竞技位与观战位都找（不再用 pmap 分流：档案异常时 Rider 为空会直接抛异常，
         //    改名/换身份后也会查不到人，导致离开房间失败、玩家残留在房间里）
-        return room.TryFindPlayer(nickname, out byte slotId, out _) ? slotId : -1;
+        return room.TryFindPlayer(userNo, out byte slotId, out _) ? slotId : -1;
     }
 
-    public static int TryGetRoomId(string nickname)
-    {
-        int roomId = -1;
-        if (string.IsNullOrEmpty(nickname))
-            return roomId;
+    public static int TryGetRoomId(string nickname) => TryGetRoomId(PlayerIdentity.FindCurrent(nickname));
 
-        // 严格匹配大小写（"Zhang"和"zhang"会返回不同结果）
-        return _playerRoomMap.TryGetValue(nickname, out roomId) ? roomId : -1;
-    }
+    internal static int TryGetRoomId(uint userNo) => _playerRoomMap.GetValueOrDefault(userNo, -1);
+
+    private static void RemoveRoomMapping(uint userNo, int roomId) =>
+        ((ICollection<KeyValuePair<uint, int>>)_playerRoomMap).Remove(new(userNo, roomId));
 
     // 从房间移除成员（如果是玩家且移除后无玩家，则删除房间）
     /// <summary>
@@ -395,7 +395,7 @@ public static class RoomManager
                 if (room._slots[s] is Player p && ReferenceEquals(p.Session, session))
                 {
                     Log.Debug($"房间 {room.RoomId} 清理会话占用的槽位 {s}（{p.Nickname}）");
-                    removed |= RemovePlayer(room.RoomId, s, p.Nickname);
+                    removed |= RemovePlayer(room.RoomId, s, p.UserNo, session);
                 }
             }
             for (byte s = 0; s < room.ObIDs.Length; s++)
@@ -403,7 +403,7 @@ public static class RoomManager
                 if (room.ObIDs[s] is Player p && ReferenceEquals(p.Session, session))
                 {
                     Log.Debug($"[Cleanup] 房间 {room.RoomId} 清理会话占用的观战位 {s}（{p.Nickname}）");
-                    removed |= RemovePlayer(room.RoomId, s, p.Nickname);
+                    removed |= RemovePlayer(room.RoomId, s, p.UserNo, session);
                 }
             }
         }
@@ -428,10 +428,7 @@ public static class RoomManager
 
         // 无论是否删到槽位，映射都要清掉：残留映射会让后续建房/进房全部失败，
         // 客户端表现为"卡在房间里出不去"。只清指向本房间的映射，别误伤其它房间。
-        if (!_playerRoomMap.TryGetValue(nickname, out int mapped) || mapped == roomId)
-        {
-            _playerRoomMap.TryRemove(nickname, out _);
-        }
+        RemoveRoomMapping(PlayerIdentity.FindCurrent(nickname), roomId);
 
         if (room != null && room.GetPlayerCount() == 0 && room.GetOBCount() == 0)
         {
@@ -442,27 +439,42 @@ public static class RoomManager
 
     public static bool RemovePlayer(int roomId, byte slotId, string nickname)
     {
+        if (!string.IsNullOrEmpty(nickname))
+            return RemovePlayer(roomId, slotId, PlayerIdentity.FindCurrent(nickname));
         var room = GetRoom(roomId);
-        if (room == null)
+        if (room == null || !room.RemoveMember(slotId, null)) return false;
+        room.CleanupRankings();
+        if (room.GetPlayerCount() == 0 && room.GetOBCount() == 0) RemoveRoom(room);
+        return true;
+    }
+
+    internal static bool RemovePlayer(int roomId, byte slotId, uint userNo, SessionGroup session = null)
+    {
+        var room = GetRoom(roomId);
+        if (room == null || userNo == 0)
             return false;
 
-        // 移除前先抓住成员对象：移除后就取不到 ID 了，而掉线通知要带 playerId。
-        // 注意：观战者掉线时传入的 slotId 是 ObIDs 的下标(0~7)，不能拿去索引 _slots，
-        // 否则会抓到某个正在比赛的玩家，广播出错人的掉线通知。这里统一按昵称查。
-        Player leavingPlayer = room._slots.OfType<Player>()
-            .FirstOrDefault(p => string.Equals(p.Nickname, nickname, StringComparison.OrdinalIgnoreCase));
-        bool leavingIsObserver = room.ObIDs.OfType<Player>()
-            .Any(p => string.Equals(p.Nickname, nickname, StringComparison.OrdinalIgnoreCase));
-
-        bool removed = room.RemoveMember(slotId, nickname);
+        Player leavingPlayer = null;
+        bool removed;
+        lock (room.Sync)
+        {
+            if (!room.TryFindPlayer(userNo, out byte actualSlot, out bool observer, session))
+            {
+                if (!room.TryFindPlayer(userNo, out _, out _)) RemoveRoomMapping(userNo, roomId);
+                return false;
+            }
+            if (!observer) leavingPlayer = room._slots[actualSlot] as Player;
+            removed = room.RemovePlayerAt(actualSlot, observer);
+            if (removed && !room.TryFindPlayer(userNo, out _, out _)) RemoveRoomMapping(userNo, roomId);
+        }
         // 谁把玩家从房间里删了（掉线/换房/踢人排查用）
-        Log.Debug($"RemovePlayer 房间 {roomId} 昵称 {nickname} 槽位 {slotId} 结果 {removed}，剩余真人 {room.GetPlayerCount()} AI {room.GetAiCount()}");
+        Log.Debug($"RemovePlayer 房间 {roomId} 玩家 {userNo} 槽位 {slotId} 结果 {removed}，剩余真人 {room.GetPlayerCount()} AI {room.GetAiCount()}");
         if (removed)
         {
             // 对局中掉线：官方抓包实测会在约 6.6 秒后下发 GameUserLeaveNoticePacket
             // （12 字节：[包ID][playerId][0]），客户端据此弹出"XXX 掉线了"。
             // 只有「对局进行中 + 离开的是竞技位玩家」才发（StartTicks 在 ResetForNextGame 里归零）。
-            if (!leavingIsObserver && room.StartTicks != 0 && leavingPlayer != null && room.GetPlayerCount() > 0)
+            if (room.StartTicks != 0 && leavingPlayer != null && room.GetPlayerCount() > 0)
             {
                 try
                 {
@@ -477,22 +489,12 @@ public static class RoomManager
             // 清理并重整排名
             room.CleanupRankings();
 
-            if (!string.IsNullOrEmpty(nickname))
-            {
-                _playerRoomMap.TryRemove(nickname, out _); // 原子删除
-            }
 
             // 没有真人了就销毁房间（AI 不阻止销毁），避免 0 人房永远留在列表里
             if (room.GetPlayerCount() == 0 && room.GetOBCount() == 0)
             {
                 RemoveRoom(room);
             }
-        }
-        else if (!string.IsNullOrEmpty(nickname) && !room.TryFindPlayer(nickname, out _, out _))
-        {
-            // 槽位本来就不在了（例如请求里带的 slotId 已过期）：映射是幽灵，清掉，
-            // 否则这名玩家会被服务端一直算在房间里（无法正常建房/进房）。
-            _playerRoomMap.TryRemove(nickname, out _);
         }
         return removed;
     }
@@ -507,36 +509,25 @@ public static class RoomManager
             return;
 
         // 1. 重映射玩家所在房间（防止旧昵称成为幽灵映射，导致开局/掉线清理时查不到房间）
-        if (_playerRoomMap.TryRemove(oldNickname, out int roomId))
-        {
-            _playerRoomMap[newNickname] = roomId;
-            RoomScore.OnPlayerRenamed(roomId, oldNickname, newNickname);
-        }
+        uint userNo = PlayerIdentity.FindCurrent(newNickname);
 
         // 2. 更新房间内成员对象的昵称与 Ready 键（成员对象与 _IDs 引用同一实例，同步 _slots 即可）
         foreach (var room in _rooms.Values)
         {
             foreach (RoomMember member in room._slots)
             {
-                if (member is Player player && player.Nickname == oldNickname)
+                if (member is Player player && player.UserNo == userNo)
                 {
                     player.Nickname = newNickname;
                 }
             }
             foreach (RoomMember member in room.ObIDs)
             {
-                if (member is Player player && player.Nickname == oldNickname)
+                if (member is Player player && player.UserNo == userNo)
                 {
                     player.Nickname = newNickname;
                 }
             }
-            if (room.Ready.TryRemove(oldNickname, out bool ready))
-            {
-                room.Ready[newNickname] = ready;
-            }
-            if (room.Heartbeat.TryRemove(oldNickname, out int heartbeat)) room.Heartbeat[newNickname] = heartbeat;
-            if (room.StartControlTemplate.TryRemove(oldNickname, out byte[] template)) room.StartControlTemplate[newNickname] = template;
-            if (room.RpKarts.TryRemove(oldNickname, out var kart)) room.RpKarts[newNickname] = kart;
         }
     }
 
@@ -597,45 +588,17 @@ public static class RoomManager
     }
 
     public static Player GetPlayer(int roomId, string nickname)
+        => GetPlayer(roomId, PlayerIdentity.FindCurrent(nickname));
+
+    internal static Player GetPlayer(int roomId, uint userNo)
     {
-        if (string.IsNullOrEmpty(nickname))
-            return null;
-
-        // 1. 先检查房间是否存在
-        if (!_rooms.TryGetValue(roomId, out var room))
-            return null;
-        uint pmap = ProfileService.GetProfileConfig(nickname).Rider.pmap;
-        if (pmap == 718 || pmap == 590)
-        {
-            foreach (var member in room.ObIDs)
-            {
-                // 严格匹配昵称（含大小写）
-                if (member is Player player && player.Nickname == nickname)
-                {
-                    return player;
-                }
-            }
-            return null;
-        }
-        else
-        {
-            // 2. 遍历房间的8个格子，查找昵称匹配的玩家。
-            //    如果出现两个同名（历史幽灵），优先返回"会话仍然存活"的那个，
-            //    避免指令落到死对象上导致玩家卡死。
-            Player firstMatch = null;
-            foreach (var member in room._slots)
-            {
-                if (member is not Player player || player.Nickname != nickname) continue;
-
-                SessionGroup indexed = ClientManager.GetParent(nickname);
-                bool alive = player.Session?.Client != null
-                             && player.Session.Client.mDisconnected == 0
-                             && ReferenceEquals(indexed, player.Session);
-                if (alive) return player;
-                firstMatch ??= player;
-            }
-            return firstMatch;
-        }
+        var room = GetRoom(roomId);
+        if (room == null || userNo == 0) return null;
+        var session = ClientManager.GetParent(userNo);
+        if (session?.Client?.mDisconnected == 0 && room.TryFindPlayer(userNo, out byte current, out bool watching, session))
+            return (watching ? room.ObIDs[current] : room._slots[current]) as Player;
+        return room.TryFindPlayer(userNo, out byte slot, out bool observer)
+            ? (observer ? room.ObIDs[slot] : room._slots[slot]) as Player : null;
     }
 
     // 双人组队换队：落到目标队的主位（上）；有人则副位（下）

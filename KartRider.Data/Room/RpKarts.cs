@@ -665,7 +665,7 @@ public static class RpKartPools
                 headBandId: Pick(RpItemCat.HeadBand),
                 petNormalId: Pick(RpItemCat.PetNormal));
 
-            room.RpKarts[p.Nickname] = assign;
+            room.RpKarts[p.UserNo] = assign;
 
             sb.Append($"{p.Nickname}={(item.Good ? "好" : "霉")}{item.Entry.KartId}({item.Entry.Name})");
             if (assign.GoggleId != 0) sb.Append($"+镜{assign.GoggleId}");

@@ -32,14 +32,14 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             var room = RoomManager.GetRoom(roomId);
             if (room == null)
             {
                 return true;
             }
 
-            var player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+            var player = RoomManager.GetPlayer(roomId, Parent.UserNo);
             if (player == null)
             {
                 Log.Info($"GetPlayer Failed, roomId = {roomId}, Parent.Client.Nickname = {Parent.Client.Nickname}");
@@ -54,7 +54,7 @@ namespace KartRider.Packet
                 GrSlotStatePacket(roomId);
                 using (OutPacket oPacket = new OutPacket("GrReplySetSlotStatePacket"))
                 {
-                    oPacket.WriteUInt(ClientManager.GetUserNO(Parent.Client.Nickname));
+                     oPacket.WriteUInt(Parent.UserNo);
                     oPacket.WriteByte(1);
                     oPacket.WriteInt(player.ID);
                     oPacket.WriteInt(player.PlayerType);

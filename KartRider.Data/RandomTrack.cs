@@ -19,6 +19,7 @@ namespace KartRider
         public string Name { get; set; }
         public string gameType { get; set; }
         public bool basicAi { get; set; }
+        public int Length { get; set; }
 
         /// <summary>客户端 track@zz 里的 isOnlyItemTrack：只能用于道具赛。</summary>
         public bool onlyItem { get; set; }
@@ -128,7 +129,7 @@ namespace KartRider
         /// 把一张地图（含 refId 派生的变体）合并进 TrackList：
         /// hash 相同或 ID 相同（忽略大小写）的条目不会重复添加，只会补齐缺失的字段。
         /// </summary>
-        public static void AddTrack(string trackIdentifier, string name, string gameType = null, bool basicAi = false, bool onlyItem = false, bool blocked = false)
+        public static void AddTrack(string trackIdentifier, string name, string gameType = null, bool basicAi = false, bool onlyItem = false, bool blocked = false, int length = 0)
         {
             if (string.IsNullOrWhiteSpace(trackIdentifier)) return;
             string id = trackIdentifier.Trim();
@@ -137,14 +138,14 @@ namespace KartRider
 
             if (_trackIdIndex.TryGetValue(id, out uint indexedHash) && TrackList.TryGetValue(indexedHash, out Track indexed))
             {
-                MergeTrack(indexed, name, gameType, basicAi, onlyItem, blocked);
+                MergeTrack(indexed, name, gameType, basicAi, onlyItem, blocked, length);
                 return;
             }
 
             if (TrackList.TryGetValue(hash, out Track existing))
             {
                 // hash 相同但 ID 不同（Adler32 碰撞）：不新增重复条目，只补齐空字段
-                MergeTrack(existing, name, gameType, basicAi, onlyItem, blocked);
+                MergeTrack(existing, name, gameType, basicAi, onlyItem, blocked, 0);
                 _trackIdIndex[id] = hash;
                 return;
             }
@@ -157,7 +158,8 @@ namespace KartRider
                 gameType = gameType == null ? string.Empty : gameType,
                 basicAi = basicAi,
                 onlyItem = onlyItem,
-                blocked = blocked
+                blocked = blocked,
+                Length = length
             };
             TrackList.Add(hash, track);
             _trackIdIndex[id] = hash;
@@ -179,9 +181,26 @@ namespace KartRider
             return TrackList.TryGetValue(hash, out Track track) ? track.gameType ?? string.Empty : string.Empty;
         }
 
-        private static void MergeTrack(Track track, string name, string gameType, bool basicAi, bool onlyItem, bool blocked)
+        internal static int GetTrackLength(uint hash)
+        {
+            if (!TrackList.TryGetValue(hash, out Track track)) return 0;
+            if (track.Length > 0) return track.Length;
+            foreach (string suffix in VariantSuffixes)
+            {
+                if (track.ID.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    && _trackIdIndex.TryGetValue(track.ID[..^suffix.Length], out uint baseHash)
+                    && TrackList.TryGetValue(baseHash, out Track baseTrack))
+                {
+                    return baseTrack.Length;
+                }
+            }
+            return 0;
+        }
+
+        private static void MergeTrack(Track track, string name, string gameType, bool basicAi, bool onlyItem, bool blocked, int length)
         {
             if (track == null) return;
+            if (length > 0) track.Length = length;
             if (!string.IsNullOrWhiteSpace(name)) track.Name = name.Trim();
             if (!string.IsNullOrWhiteSpace(gameType))
             {

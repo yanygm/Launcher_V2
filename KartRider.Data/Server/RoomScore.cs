@@ -49,21 +49,22 @@ namespace KartRider
 
         private sealed class State
         {
-            public string StarterNick;
+            public uint StarterUserNo;
             public int Round;
             public bool TeamMode;
             public bool DuoMode;
             /// <summary>组队计分方式：true=总分，false=胜场。</summary>
             public bool ByTotalScore;
-            public Dictionary<string, int> Points = new(StringComparer.Ordinal);
+            // 正数为固定玩家 ID，负数为从 -1 开始的 AI 槽位。
+            public Dictionary<int, int> Points = new();
             public Dictionary<int, int> TeamPoints = new();
             public int[] TeamWins = new int[5];
             public string LastTrack = "";
             public int[] Rank = { 10, 7, 5, 4, 3, 1, 0, -1 };
             public int Dnf = -5;
 
-            /// <summary>本局参赛者：昵称 → 队伍（开局瞬间记录，用于掉线判未完成）。</summary>
-            public Dictionary<string, int> RaceParticipants = new(StringComparer.OrdinalIgnoreCase);
+            /// <summary>本局参赛者：固定玩家 ID → 队伍（开局瞬间记录，用于掉线判未完成）。</summary>
+            public Dictionary<uint, int> RaceParticipants = new();
             public bool RaceArmed;
 
             /// <summary>最近一局的快照（只保留一层，供 #重赛 使用）。</summary>
@@ -71,8 +72,8 @@ namespace KartRider
 
             // 播报等待
             public bool Pending;
-            public HashSet<string> Participants = new(StringComparer.OrdinalIgnoreCase);
-            public HashSet<string> Returned = new(StringComparer.OrdinalIgnoreCase);
+            public HashSet<uint> Participants = new();
+            public HashSet<uint> Returned = new();
             public DateTime PendingSince;
         }
 
@@ -80,7 +81,7 @@ namespace KartRider
         private sealed class Snapshot
         {
             public int Round;
-            public Dictionary<string, int> Points;
+            public Dictionary<int, int> Points;
             public Dictionary<int, int> TeamPoints;
             public int[] TeamWins;
             public string LastTrack;
@@ -158,7 +159,7 @@ namespace KartRider
                 if (States.ContainsKey(room.RoomId)) { message = "计分已在进行中（如需重来请先 #结束计分）"; return StartResult.AlreadyRunning; }
                 States[room.RoomId] = new State
                 {
-                    StarterNick = starter.Nickname,
+                    StarterUserNo = starter.UserNo,
                     TeamMode = teamRoom,
                     DuoMode = room.DuoTeam,
                     ByTotalScore = byTotal,
@@ -187,25 +188,6 @@ namespace KartRider
             lock (Gate) { States.Remove(roomId); }
         }
 
-        internal static void OnPlayerRenamed(int roomId, string oldName, string newName)
-        {
-            lock (Gate)
-            {
-                if (!States.TryGetValue(roomId, out var state)) return;
-                if (state.StarterNick == oldName) state.StarterNick = newName;
-                RenamePoint(state.Points);
-                RenamePoint(state.RaceParticipants);
-                if (state.LastRound != null) RenamePoint(state.LastRound.Points);
-                if (state.Participants.Remove(oldName)) state.Participants.Add(newName);
-                if (state.Returned.Remove(oldName)) state.Returned.Add(newName);
-            }
-
-            void RenamePoint(Dictionary<string, int> values)
-            {
-                if (values.Remove(oldName, out int value)) values[newName] = value;
-            }
-        }
-
         /// <summary>开局瞬间记录本局参赛者（昵称 + 队伍），用于把中途掉线的人判为未完成。</summary>
         public static void OnRaceStart(GameRoom room)
         {
@@ -216,9 +198,9 @@ namespace KartRider
                 st.RaceParticipants.Clear();
                 foreach (RoomMember m in room._IDs)
                 {
-                    if (m is Player p && !string.IsNullOrEmpty(p.Nickname))
+                    if (m is Player p && p.UserNo != 0)
                     {
-                        st.RaceParticipants[p.Nickname] = p.Team;
+                        st.RaceParticipants[p.UserNo] = p.Team;
                     }
                 }
                 st.RaceArmed = st.RaceParticipants.Count > 0;
@@ -238,7 +220,7 @@ namespace KartRider
                 st.LastRound = new Snapshot
                 {
                     Round = st.Round,
-                    Points = new Dictionary<string, int>(st.Points, StringComparer.Ordinal),
+                    Points = new Dictionary<int, int>(st.Points),
                     TeamPoints = new Dictionary<int, int>(st.TeamPoints),
                     TeamWins = (int[])st.TeamWins.Clone(),
                     LastTrack = st.LastTrack
@@ -248,10 +230,10 @@ namespace KartRider
                 st.LastTrack = RandomTrack.GetTrackName(room.trackTemp);
 
                 // 在场成员按 ID 建索引，便于判断参赛者是否掉线
-                var byNick = new Dictionary<string, Player>(StringComparer.OrdinalIgnoreCase);
+                var byUserNo = new Dictionary<uint, Player>();
                 foreach (RoomMember m in members)
                 {
-                    if (m is Player p && !string.IsNullOrEmpty(p.Nickname)) byNick[p.Nickname] = p;
+                    if (m is Player p && p.UserNo != 0) byUserNo[p.UserNo] = p;
                 }
 
                 if (st.TeamMode && st.ByTotalScore)
@@ -264,7 +246,7 @@ namespace KartRider
                             int team = kv.Value;
                             if (team < 1 || team > 4) continue;
                             int pts;
-                            if (byNick.TryGetValue(kv.Key, out Player mem) && timeData.TryGetValue(mem.ID, out uint tp))
+                            if (byUserNo.TryGetValue(kv.Key, out Player mem) && timeData.TryGetValue(mem.ID, out uint tp))
                             {
                                 pts = tp == uint.MaxValue ? st.Dnf : Score(st, ranking.TryGetValue(mem.ID, out int r) ? r : -1);
                             }
@@ -304,7 +286,7 @@ namespace KartRider
                         foreach (var kv in st.RaceParticipants)
                         {
                             int pts;
-                            if (byNick.TryGetValue(kv.Key, out Player mem) && timeData.TryGetValue(mem.ID, out uint tp))
+                            if (byUserNo.TryGetValue(kv.Key, out Player mem) && timeData.TryGetValue(mem.ID, out uint tp))
                             {
                                 pts = tp == uint.MaxValue ? st.Dnf : Score(st, ranking.TryGetValue(mem.ID, out int r) ? r : -1);
                             }
@@ -312,18 +294,17 @@ namespace KartRider
                             {
                                 pts = st.Dnf;
                             }
-                            st.Points.TryGetValue(kv.Key, out int oldP);
-                            st.Points[kv.Key] = oldP + pts;
+                            int key = (int)kv.Key;
+                            st.Points[key] = st.Points.GetValueOrDefault(key) + pts;
                         }
                         // AI 仍然按在场成员计
                         foreach (RoomMember m in members)
                         {
                             if (m is not Ai a) continue;
-                            string name = $"AI{a.SlotId + 1}";
+                            int key = -1 - a.SlotId;
                             if (!timeData.TryGetValue(a.ID, out uint tp)) continue;
                             int pts = tp == uint.MaxValue ? st.Dnf : Score(st, ranking.TryGetValue(a.ID, out int r) ? r : -1);
-                            st.Points.TryGetValue(name, out int oldA);
-                            st.Points[name] = oldA + pts;
+                            st.Points[key] = st.Points.GetValueOrDefault(key) + pts;
                         }
                     }
                     else
@@ -334,16 +315,15 @@ namespace KartRider
                             {
                                 if (!timeData.TryGetValue(p.ID, out uint tp)) continue;
                                 int pts = tp == uint.MaxValue ? st.Dnf : Score(st, ranking[p.ID]);
-                                st.Points.TryGetValue(p.Nickname, out int oldP);
-                                st.Points[p.Nickname] = oldP + pts;
+                                int key = (int)p.UserNo;
+                                st.Points[key] = st.Points.GetValueOrDefault(key) + pts;
                             }
                             else if (m is Ai a)
                             {
-                                string name = $"AI{a.SlotId + 1}";
+                                int key = -1 - a.SlotId;
                                 if (!timeData.TryGetValue(a.ID, out uint ta)) continue;
                                 int pts = ta == uint.MaxValue ? st.Dnf : Score(st, ranking[a.ID]);
-                                st.Points.TryGetValue(name, out int oldA);
-                                st.Points[name] = oldA + pts;
+                                st.Points[key] = st.Points.GetValueOrDefault(key) + pts;
                             }
                         }
                     }
@@ -353,7 +333,7 @@ namespace KartRider
                 st.Returned.Clear();
                 foreach (RoomMember m in members)
                 {
-                    if (m is Player pl && !string.IsNullOrEmpty(pl.Nickname)) st.Participants.Add(pl.Nickname);
+                    if (m is Player pl && pl.UserNo != 0) st.Participants.Add(pl.UserNo);
                 }
                 st.Pending = st.Participants.Count > 0;
                 st.PendingSince = DateTime.Now;
@@ -378,14 +358,17 @@ namespace KartRider
         /// 玩家回到房间：等所有"还在房间里"的参赛者都回来，再延迟 1.5 秒播报。
         /// 已经退出/掉线的人不再等待（否则要等到 60 秒兜底，还会提前播）。
         /// </summary>
-        public static void OnRoomEntered(int roomId, string nickname)
+        public static void OnRoomEntered(int roomId, string nickname) =>
+            OnRoomEntered(roomId, Profile.PlayerIdentity.FindCurrent(nickname));
+
+        internal static void OnRoomEntered(int roomId, uint userNo)
         {
-            if (string.IsNullOrEmpty(nickname)) return;
+            if (userNo == 0) return;
             bool fireAll = false;
             lock (Gate)
             {
                 if (!States.TryGetValue(roomId, out State st) || st == null || !st.Pending) return;
-                st.Returned.Add(nickname);
+                st.Returned.Add(userNo);
 
                 // 不再做"按房间成员剔除"：幽灵槽位会让剔除失效（GetPlayer 仍能返回死对象）。
                 // 掉线者靠 35 秒兜底播报，其余人回齐则照常 1.5 秒播。
@@ -464,7 +447,7 @@ namespace KartRider
             lock (Gate)
             {
                 if (!States.TryGetValue(room.RoomId, out State st) || st == null) { message = "当前没有计分（先 #开始计分）"; return false; }
-                if (!string.Equals(st.StarterNick, asker.Nickname, StringComparison.OrdinalIgnoreCase))
+                if (st.StarterUserNo != asker.UserNo)
                 {
                     message = "只有计分发起者可以重置";
                     return false;
@@ -514,7 +497,7 @@ namespace KartRider
             lock (Gate)
             {
                 if (!States.TryGetValue(room.RoomId, out st) || st == null) { message = "当前没有计分"; return false; }
-                if (!string.Equals(st.StarterNick, asker.Nickname, StringComparison.OrdinalIgnoreCase))
+                if (st.StarterUserNo != asker.UserNo)
                 {
                     message = "只有计分发起者可以重赛";
                     return false;
@@ -574,9 +557,11 @@ namespace KartRider
             }
             else
             {
-                foreach (var kv in st.Points.OrderByDescending(k => k.Value).ThenBy(k => k.Key, StringComparer.Ordinal))
+                var named = st.Points.Select(entry => (Name: entry.Key < 0 ? $"AI{-entry.Key}" :
+                    ClientManager.GetNickname((uint)entry.Key) ?? entry.Key.ToString(), entry.Value));
+                foreach (var kv in named.OrderByDescending(k => k.Value).ThenBy(k => k.Name, StringComparer.Ordinal))
                 {
-                    lines.Add($"[{kv.Key}={kv.Value}]");
+                    lines.Add($"[{kv.Name}={kv.Value}]");
                 }
             }
             return lines;
@@ -595,7 +580,7 @@ namespace KartRider
                 lines.Add($"第{st.Round}局，{st.LastTrack}：");
                 lines.AddRange(FormatStandings(st, room));
 
-                speaker = RoomManager.GetPlayer(roomId, st.StarterNick);
+                speaker = RoomManager.GetPlayer(roomId, st.StarterUserNo);
                 if (speaker == null && room.RoomMaster >= 0 && room.RoomMaster < 8)
                 {
                     speaker = RoomManager.TryGetIdDetail(roomId, room.RoomMaster) as Player;

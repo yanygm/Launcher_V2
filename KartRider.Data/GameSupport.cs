@@ -482,90 +482,6 @@ namespace KartRider
             }
         }
 
-        public static void PrQuestUX2ndPacket(OutPacket outPacket)
-        {
-            List<uint> quest = new List<uint>();
-            if (QuestParams != null && QuestParams.Count > 0)
-            {
-                foreach (XmlNode xn in QuestParams)
-                {
-                    XmlElement xe = (XmlElement)xn;
-                    uint id = uint.Parse(xe.GetAttribute("id"));
-                    if (!(quest.Contains(id)))
-                    {
-                        quest.Add(id);
-                    }
-                }
-            }
-
-            List<uint> ids = new List<uint>();
-            if (questInfo != null)
-            {
-                string period = questInfo.Attribute("seasonPeriod")?.Value;
-                string seasonId = questInfo.Attribute("seasonId")?.Value;
-                int? elapsedDay = GetSeasonElapsedDay(period);
-                if (elapsedDay != null && !string.IsNullOrEmpty(seasonId))
-                {
-                    int setCount = int.MaxValue;
-                    if (int.TryParse(questInfo.Attribute("setCount")?.Value, out int parsedCount) && parsedCount > 0)
-                    {
-                        setCount = parsedCount;
-                    }
-
-                    // 任务组按周刷新（不是按天）：通行证每 7 天换一批任务，每周一次性下发 7 组。
-                    // 赛季 14 天 / setCount 14 组 = 2 周 × 7 组，组号就是 QuestSet id，逐周连续递增（1~7、8~14）。
-                    // ID 拼接没有额外偏移：1{seasonId}00{组号:D2}{序号:D2}，
-                    //   seasonId=54 第 2 周 = 组 8~14 → 154000801 … 154001403。
-                    // 官方抓包里出现的 154001001…154001403 就是这批里的组 10~14（组 8、9 应在本周早些时候已完成）。
-                    int weekIndex = Math.Max(elapsedDay.Value, 0) / 7;
-                    int startSet = Math.Min(weekIndex * 7 + 1, setCount);
-                    int endSet = Math.Min(startSet + 6, setCount);
-
-                    HashSet<uint> seen = new HashSet<uint>();
-                    for (int group = startSet; group <= endSet; group++)
-                    {
-                        for (int index = 1; index <= 3; index++)
-                        {
-                            if (uint.TryParse($"1{seasonId}00{group:D2}{index:D2}", out uint id) && seen.Add(id))
-                            {
-                                ids.Add(id);
-                            }
-                        }
-                    }
-                }
-            }
-
-            int All_Quest = quest.Count + ids.Count;
-            Log.Info($"[Quest] 任务列表 {All_Quest} 条（QuestAutomation={quest.Count}, kartPass={ids.Count}）");
-            outPacket.WriteInt(All_Quest);
-            foreach (var item in quest)
-            {
-                outPacket.WriteUInt(item);
-                outPacket.WriteUInt(item);
-                outPacket.WriteInt(0);
-                outPacket.WriteShort(-1);
-                outPacket.WriteShort(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(1);
-                outPacket.WriteInt(0);
-                outPacket.WriteByte(0);
-            }
-            foreach (var item in ids)
-            {
-                outPacket.WriteUInt(item);
-                outPacket.WriteUInt(item);
-                outPacket.WriteInt(0);
-                outPacket.WriteShort(-1);
-                outPacket.WriteShort(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(0);
-                outPacket.WriteInt(1);
-                outPacket.WriteInt(0);
-                outPacket.WriteByte(0);
-            }
-        }
-
         public static void GetRider(string Nickname, OutPacket outPacket)
         {
             var config = ProfileService.GetProfileConfig(Nickname);
@@ -585,7 +501,7 @@ namespace KartRider
             {
                 int rpRoomId = RoomManager.TryGetRoomId(Nickname);
                 var rpRoom = rpRoomId != -1 ? RoomManager.GetRoom(rpRoomId) : null;
-                if (rpRoom != null && rpRoom.IsRpRoom && rpRoom.RpKarts.TryGetValue(Nickname, out var assign))
+                if (rpRoom != null && rpRoom.IsRpRoom && rpRoom.RpKarts.TryGetValue(PlayerIdentity.FindCurrent(Nickname), out var assign))
                 {
                     hasRpKart = true;
                     rpKartId = assign.KartId;
@@ -647,11 +563,12 @@ namespace KartRider
 
         public static void PrGetRiderInfo(string nickname, SessionGroup Parent)
         {
-            uint UserID = ClientManager.GetUserNO(nickname);
+            uint UserID = PlayerIdentity.FindCurrent(nickname);
+            if (UserID == 0) return;
             // 驾照面板/玩家资料里的等级来自这里：先做一次 PRO 周期滚动，
             // 保证跨周期没打完当期两关的玩家在这里就已经退回 L1。
             RiderData.RiderSchool.SyncProLicense(nickname);
-            var config = ProfileService.GetProfileConfig(nickname);
+            var config = ProfileService.GetProfileConfig(UserID);
             if (config?.Rider == null)
             {
                 Log.Info($"[PrGetRiderInfo] Warning: ProfileConfig or Rider is null for {nickname}");
@@ -770,8 +687,7 @@ namespace KartRider
                 return;
             }
             string packetName = repeat ? "PrRepeatGetMsgrFriendList" : "PrGetMsgrFriendList";
-            string self = session.Client.Nickname;
-            var users = ClientManager.UserNOToNickname.Where(u => u.Value != self).ToList();
+            var users = ClientManager.UserNOToNickname.Where(u => u.Key != session.UserNo).ToList();
 
             // 尾部：Get 版多一个 int32 段号；Repeat 版没有
             void WriteTail(OutPacket p)
@@ -809,7 +725,7 @@ namespace KartRider
                 }
             }
             // 记下这个客户端现在名单里有哪些人（用于判断"新好友要不要单独补推"）
-            ClientManager.MarkFriendListDelivered(self, users.Select(u => u.Key));
+            ClientManager.MarkFriendListDelivered(session.UserNo, users.Select(u => u.Key));
         }
 
         /// <summary>
@@ -840,14 +756,13 @@ namespace KartRider
         public static void GetMsgrFriendList(OutPacket outPacket, int totalCount, List<KeyValuePair<uint, string>> segment)
         {
             outPacket.WriteInt(segment.Count);
-            var OnlinePlayers = ClientManager.GetOnlinePlayers();
             foreach (var User in segment)
             {
                 outPacket.WriteUInt(User.Key);
                 outPacket.WriteString(User.Value);
-                outPacket.WriteUInt(ProfileService.GetProfileConfig(User.Value)?.Rider?.RP ?? 0);
+                outPacket.WriteUInt(ProfileService.GetProfileConfig(User.Key)?.Rider?.RP ?? 0);
                 outPacket.WriteHexString("00 00 00 00 00 00");
-                if (OnlinePlayers.Contains(User.Value))
+                if (ClientManager.GetParent(User.Key)?.Client?.IsAlive == true)
                 {
                     outPacket.WriteByte(1);
                 }
@@ -869,7 +784,7 @@ namespace KartRider
             outPacket.WriteInt(OnlinePlayers.Count);
             foreach (var nickname in OnlinePlayers)
             {
-                outPacket.WriteUInt(ClientManager.GetUserNO(nickname));
+                outPacket.WriteUInt(PlayerIdentity.FindCurrent(nickname));
                 outPacket.WriteString(nickname);
                 outPacket.WriteUInt(ProfileService.GetProfileConfig(nickname)?.Rider?.RP ?? 0);
                 outPacket.WriteHexString("00 00 00 00 00 00");

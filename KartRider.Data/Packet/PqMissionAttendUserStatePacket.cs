@@ -29,7 +29,9 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrMissionAttendUserStatePacket"))
             {
-                outPacket.WriteHexString("FC 00");
+                byte state = MissionAttendance.UserState(DateTime.Now);
+                outPacket.WriteByte(state);
+                outPacket.WriteByte(state == 0 ? (byte)0 : (byte)1);
                 session.Client.Send(outPacket);
             }
             return true;

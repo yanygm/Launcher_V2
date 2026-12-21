@@ -29,7 +29,7 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrMissionAttendNRUserStatePacket"))
             {
-                outPacket.WriteHexString("64 00");
+                outPacket.WriteUShort(0);
                 session.Client.Send(outPacket);
             }
             return true;

@@ -24,7 +24,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(session.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(session.UserNo);
             var room = RoomManager.GetRoom(roomId);
             if (room == null)
             {
@@ -40,7 +40,7 @@ namespace KartRider.Packet
                 return true;
             }
 
-            Player player = RoomManager.GetPlayer(roomId, session.Client.Nickname);
+            Player player = RoomManager.GetPlayer(roomId, session.UserNo);
             if (player == null)
             {
                 return true;

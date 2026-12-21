@@ -405,14 +405,13 @@ namespace ExcData
         }
 
         /// <summary>Tune（老 enchant / 魔方词条）缓存：昵称 → (车 id&lt;&lt;16|SN) → 记录。写盘后失效重读。</summary>
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<long, Tune>> TuneCache =
-            new System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<long, Tune>>(StringComparer.Ordinal);
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, Dictionary<long, Tune>> TuneCache = new();
 
         public static void InvalidateTune(string Nickname)
         {
             if (!string.IsNullOrEmpty(Nickname))
             {
-                TuneCache.TryRemove(Nickname, out _);
+                TuneCache.TryRemove(PlayerIdentity.FindCurrent(Nickname), out _);
             }
         }
 
@@ -424,21 +423,19 @@ namespace ExcData
             {
                 return false;
             }
-            Dictionary<long, Tune> map = TuneCache.GetOrAdd(Nickname, LoadTuneMap);
+            uint userNo = PlayerIdentity.FindCurrent(Nickname);
+            if (userNo == 0) return false;
+            Dictionary<long, Tune> map = TuneCache.GetOrAdd(userNo, LoadTuneMap);
             return map != null && map.TryGetValue(Level12Key(id, sn), out tune) && tune != null;
         }
 
-        private static Dictionary<long, Tune> LoadTuneMap(string Nickname)
+        private static Dictionary<long, Tune> LoadTuneMap(uint userNo)
         {
             var map = new Dictionary<long, Tune>();
             try
             {
-                if (!FileName.FileNames.ContainsKey(Nickname))
-                {
-                    FileName.Load(Nickname);
-                }
-                var filename = FileName.FileNames[Nickname];
-                if (!File.Exists(filename.TuneData_LoadFile))
+                var filename = FileName.Load(userNo);
+                if (filename == null || !File.Exists(filename.TuneData_LoadFile))
                 {
                     return map;
                 }
@@ -755,8 +752,7 @@ namespace ExcData
         }
 
         /// <summary>Level12（12 代车改装）缓存：昵称 → (车 id&lt;&lt;16|SN) → 记录。写盘后失效重读。</summary>
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<long, Level12>> Level12Cache =
-            new System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<long, Level12>>(StringComparer.Ordinal);
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, Dictionary<long, Level12>> Level12Cache = new();
 
         private static long Level12Key(short id, short sn) => ((long)(ushort)id << 16) | (ushort)sn;
 
@@ -765,7 +761,7 @@ namespace ExcData
         {
             if (!string.IsNullOrEmpty(Nickname))
             {
-                Level12Cache.TryRemove(Nickname, out _);
+                Level12Cache.TryRemove(PlayerIdentity.FindCurrent(Nickname), out _);
             }
         }
 
@@ -777,21 +773,19 @@ namespace ExcData
             {
                 return false;
             }
-            Dictionary<long, Level12> map = Level12Cache.GetOrAdd(Nickname, LoadLevel12Map);
+            uint userNo = PlayerIdentity.FindCurrent(Nickname);
+            if (userNo == 0) return false;
+            Dictionary<long, Level12> map = Level12Cache.GetOrAdd(userNo, LoadLevel12Map);
             return map != null && map.TryGetValue(Level12Key(id, sn), out tune) && tune != null;
         }
 
-        private static Dictionary<long, Level12> LoadLevel12Map(string Nickname)
+        private static Dictionary<long, Level12> LoadLevel12Map(uint userNo)
         {
             var map = new Dictionary<long, Level12>();
             try
             {
-                if (!FileName.FileNames.ContainsKey(Nickname))
-                {
-                    FileName.Load(Nickname);
-                }
-                var filename = FileName.FileNames[Nickname];
-                if (!File.Exists(filename.Level12Data_LoadFile))
+                var filename = FileName.Load(userNo);
+                if (filename == null || !File.Exists(filename.Level12Data_LoadFile))
                 {
                     return map;
                 }

@@ -28,7 +28,7 @@ namespace KartRider.Packet
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
             int BingoType = inPacket.ReadInt();
-            var bingo = Bingo.Get(session.Client.Nickname);
+            var bingo = Bingo.Get(session.UserNo);
             Log.Info($"[Bingo {DateTime.Now:HH:mm:ss.fff}] [{session.Client.Nickname}] 请求面板 SpRqBingoGachaPacket type={BingoType} 次数={bingo.BingoCount} 上次数字={bingo.BingoNum} 已达成道具={bingo.BingoItems.Count(i => i.Value == 1)}");
             using (OutPacket outPacket = new OutPacket("SpRpBingoGachaPacket"))
             {

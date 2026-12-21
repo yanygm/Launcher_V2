@@ -81,6 +81,8 @@ namespace KartRider.Packet
             IPEndPoint clientEndPoint = session.Client.Socket.RemoteEndPoint as IPEndPoint;
             if (clientEndPoint == null) return true;
             string clientId = ClientManager.GetClientId(clientEndPoint);
+            uint userNo = ClientManager.GetUserNO(packet.Nickname);
+            if (!session.BindUserNo(userNo)) return true;
             session.Client.Nickname = packet.Nickname;
             if (dupOldGroup != null)
             {
@@ -89,8 +91,7 @@ namespace KartRider.Packet
                 ClientManager.RestoreNicknameIndex(packet.Nickname, dupOldGroup, session);
             }
             EnsureProfileLoaded(packet.Nickname);
-            Bingo.LoadProgress(packet.Nickname);
-            uint UserNO = ClientManager.GetUserNO(packet.Nickname);
+            Bingo.Get(userNo);
             var loginConfig = ProfileService.GetProfileConfig(packet.Nickname);
             loginConfig.Rider.ClientId = clientId;
             if (packet.Nickname.Length > 1 && packet.Nickname.StartsWith("ob", StringComparison.OrdinalIgnoreCase))

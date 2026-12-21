@@ -32,12 +32,12 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
-            int slotId = RoomManager.GetPlayerSlotId(roomId, Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
+            int slotId = RoomManager.GetPlayerSlotId(roomId, Parent.UserNo);
             if (slotId != -1)
             {
                 Log.Info($"Leave roomId: {roomId} slotId: {slotId}");
-                var Leave = RoomManager.RemovePlayer(roomId, (byte)slotId, Parent.Client.Nickname);
+                var Leave = RoomManager.RemovePlayer(roomId, (byte)slotId, Parent.UserNo, Parent);
                 using (OutPacket oPacket = new OutPacket("ChLeaveRoomReplyPacket"))
                 {
                     oPacket.WriteBool(Leave);
@@ -50,7 +50,7 @@ namespace KartRider.Packet
                 // 直接回 false 会让客户端以为没退出去，而服务端仍保留槽位，
                 // 表现就是玩家残留在房间里出不来。
                 bool Leave = roomId != -1
-                    ? RoomManager.RemovePlayerByNickname(roomId, Parent.Client.Nickname)
+                    ? RoomManager.RemovePlayer(roomId, 255, Parent.UserNo, Parent)
                     : RoomManager.RemovePlayerBySession(Parent);
                 Log.Info($"Leave by nickname/session roomId: {roomId}, removed: {Leave}");
                 using (OutPacket oPacket = new OutPacket("ChLeaveRoomReplyPacket"))

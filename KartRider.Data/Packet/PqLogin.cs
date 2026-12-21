@@ -30,7 +30,7 @@ namespace KartRider.Packet
             GameDataReset.DataReset(session.Client.Nickname);
 
             // 管理后台封禁检查：IP 封禁只影响本次登录（解封后立即恢复），昵称封禁持久化到档案
-            ushort banType = AdminWeb.GetLoginBanType(session.Client.Nickname, session.Client.GetRemoteAddress(), out bool bannedNow);
+                ushort banType = AdminWeb.GetLoginBanType(session.UserNo, session.Client.GetRemoteAddress(), out bool bannedNow);
 
             bool PcMsgPassport = false;
 
@@ -38,7 +38,7 @@ namespace KartRider.Packet
             {
                 outPacket.WriteInt(banType);
                 outPacket.WriteDateTime(DateTime.Now);
-                outPacket.WriteUInt(ClientManager.GetUserNO(session.Client.Nickname));
+                outPacket.WriteUInt(session.UserNo);
                 outPacket.WriteString(session.Client.Nickname); // UserID
                 outPacket.WriteByte(2); // 2
                 outPacket.WriteByte(1);
@@ -163,7 +163,7 @@ namespace KartRider.Packet
                 ProfileService.Save(session.Client.Nickname, banConfig);
             }
             // 好友上线推送（官服 PrNotifyFriendLoginoutPacket）
-            try { ClientManager.NotifyFriendLoginout(session.Client.Nickname, true); } catch { }
+            try { ClientManager.NotifyFriendLoginout(session.UserNo, true); } catch { }
             try { ClientManager.PushOnlineRoster(session); } catch (Exception ex) { Log.Debug($"[Friend] 补发在线名单失败: {ex.Message}"); }
             return true;
         }

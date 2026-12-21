@@ -27,7 +27,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            var bingo = Bingo.Get(session.Client.Nickname);
+            var bingo = Bingo.Get(session.UserNo);
             bingo.BingoItem = inPacket.ReadByte();//选择的Bingo道具
             Log.Info($"[Bingo {DateTime.Now:HH:mm:ss.fff}] [{session.Client.Nickname}] 选择道具 SpRqBingoGachaSelectSetPacket 道具={bingo.BingoItem}");
             bingo.Save();

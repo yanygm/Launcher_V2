@@ -31,8 +31,8 @@ namespace KartRider
         private volatile bool _isRunning;
         private readonly object _lockObj = new object();
 
-        public static ConcurrentDictionary<string, ClientState> Clients = new ConcurrentDictionary<string, ClientState>(StringComparer.Ordinal);
-        public static ConcurrentDictionary<uint, List<string>> rooms = new ConcurrentDictionary<uint, List<string>>();
+        public static readonly ConcurrentDictionary<uint, ClientState> Clients = new();
+        public static readonly ConcurrentDictionary<uint, ConcurrentDictionary<uint, byte>> rooms = new();
         public static uint roomID = 1;
 
         public MsgrServer(string serverName, int listenPort)
@@ -283,14 +283,21 @@ namespace KartRider
             {
                 case PacketName.PqEnterChatServer:
                 {
-                    inPacket.ReadUInt();
+                    uint userNo = inPacket.ReadUInt();
                     inPacket.ReadUInt();
                     string nickname = inPacket.ReadString();
-                    if (string.IsNullOrEmpty(nickname))
+                    var game = ClientManager.GetParent(userNo);
+                    if (game?.Client?.IsAlive != true
+                        || game.Client.Nickname != nickname
+                        || (clientState.UserNo != 0 && clientState.UserNo != userNo)
+                        || game.Client.Socket.RemoteEndPoint is not IPEndPoint gameEndpoint
+                        || clientState.Client.Client.RemoteEndPoint is not IPEndPoint chatEndpoint
+                        || !gameEndpoint.Address.MapToIPv6().Equals(chatEndpoint.Address.MapToIPv6()))
                     {
                         return;
                     }
-                    Clients.AddOrUpdate(nickname, clientState, (key, oldState) =>
+                    clientState.UserNo = userNo;
+                    Clients.AddOrUpdate(userNo, clientState, (key, oldState) =>
                     {
                         if (!ReferenceEquals(oldState, clientState))
                         {
@@ -310,9 +317,17 @@ namespace KartRider
                 {
                     uint accountID1 = inPacket.ReadUInt();
                     uint accountID2 = inPacket.ReadUInt();
-                    string nickname1 = inPacket.ReadString();
-                    string nickname2 = inPacket.ReadString();
+                    inPacket.ReadString();
+                    inPacket.ReadString();
+                    if (!IsCurrent(clientState) || (clientState.UserNo != accountID1 && clientState.UserNo != accountID2)) return;
+                    string nickname1 = ClientManager.GetNickname(accountID1);
+                    string nickname2 = ClientManager.GetNickname(accountID2);
+                    if (nickname1 == null || nickname2 == null) return;
                     uint id = Interlocked.Increment(ref roomID);
+                    var members = new ConcurrentDictionary<uint, byte>();
+                    members[accountID1] = 0;
+                    members[accountID2] = 0;
+                    rooms.TryAdd(id, members);
                     using (OutPacket outPacket = new OutPacket("PrInitInviteMsgrChat"))
                     {
                         outPacket.WriteUInt(accountID1);
@@ -322,24 +337,24 @@ namespace KartRider
                         outPacket.WriteUInt(id);
                         outPacket.WriteInt(0);
                         byte[] payload = outPacket.ToArray();
-                        if (Clients.TryGetValue(nickname1, out var c1))
+                        if (Clients.TryGetValue(accountID1, out var c1))
                         {
                             Send(c1, payload);
                         }
-                        if (Clients.TryGetValue(nickname2, out var c2))
+                        if (accountID1 != accountID2 && Clients.TryGetValue(accountID2, out var c2))
                         {
                             Send(c2, payload);
                         }
-                        rooms.TryAdd(id, new List<string> { nickname1, nickname2 });
                     }
                     break;
                 }
                 case PacketName.PqMsgrChat:
                 {
                     uint id = inPacket.ReadUInt();
-                    string nickname = inPacket.ReadString();
+                    inPacket.ReadString();
                     string message = inPacket.ReadString();
-                    if (!rooms.TryGetValue(id, out List<string> members))
+                    uint userNo = clientState.UserNo;
+                    if (!IsCurrent(clientState) || !rooms.TryGetValue(id, out var members) || !members.ContainsKey(userNo))
                     {
                         Log.Debug($"[{_serverName}] 聊天室 {id} 不存在");
                         return;
@@ -347,11 +362,11 @@ namespace KartRider
                     using (OutPacket outPacket = new OutPacket("PrMsgrChat"))
                     {
                         outPacket.WriteUInt(id);
-                        outPacket.WriteUInt(ClientManager.GetUserNO(nickname));
-                        outPacket.WriteString(nickname);
+                        outPacket.WriteUInt(userNo);
+                        outPacket.WriteString(ClientManager.GetNickname(userNo));
                         outPacket.WriteString(message ?? "");
                         outPacket.WriteInt(0);
-                        Broadcast(members, outPacket.ToArray());
+                        Broadcast(members.Keys, outPacket.ToArray());
                     }
                     break;
                 }
@@ -359,12 +374,9 @@ namespace KartRider
                 {
                     uint userNO = inPacket.ReadUInt();
                     uint id = inPacket.ReadUInt();
-                    string nickname = ClientManager.GetNickname(userNO);
-                    if (string.IsNullOrEmpty(nickname))
+                    if (!IsCurrent(clientState) || userNO != clientState.UserNo || !rooms.TryGetValue(id, out var members)
+                        || !members.TryRemove(userNO, out _))
                         return;
-                    if (!rooms.TryGetValue(id, out List<string> members))
-                        return;
-                    members.Remove(nickname);
                     if (members.Count == 0)
                     {
                         rooms.TryRemove(id, out _);
@@ -374,17 +386,18 @@ namespace KartRider
                     {
                         outPacket.WriteUInt(userNO);
                         outPacket.WriteUInt(id);
-                        Broadcast(members, outPacket.ToArray());
+                        Broadcast(members.Keys, outPacket.ToArray());
                     }
                     break;
                 }
                 case PacketName.PqGuildChat:
                 {
-                    string nickname = inPacket.ReadString();
+                    inPacket.ReadString();
                     string message = inPacket.ReadString();
+                    if (!IsCurrent(clientState)) return;
                     using (OutPacket outPacket = new OutPacket("PrGuildChat"))
                     {
-                        outPacket.WriteString(nickname);
+                        outPacket.WriteString(ClientManager.GetNickname(clientState.UserNo));
                         outPacket.WriteString(message ?? "");
                         byte[] payload = outPacket.ToArray();
                         foreach (var client in Clients.Values)
@@ -400,9 +413,12 @@ namespace KartRider
             }
         }
 
-        private void Broadcast(List<string> members, byte[] payload)
+        private static bool IsCurrent(ClientState state) => state.UserNo != 0
+            && Clients.TryGetValue(state.UserNo, out var current) && ReferenceEquals(current, state);
+
+        private void Broadcast(IEnumerable<uint> members, byte[] payload)
         {
-            foreach (string member in members.ToArray())
+            foreach (uint member in members)
             {
                 if (Clients.TryGetValue(member, out ClientState client))
                 {
@@ -461,13 +477,13 @@ namespace KartRider
             try
             {
                 clientState.Client?.Close();
-                var disconnected = Clients.Where(kv => ReferenceEquals(kv.Value, clientState)).Select(kv => kv.Key).ToList();
-                foreach (string nickname in disconnected)
+                uint userNo = clientState.UserNo;
+                if (((ICollection<KeyValuePair<uint, ClientState>>)Clients).Remove(new(userNo, clientState)))
                 {
-                    Clients.TryRemove(nickname, out _);
-                    foreach (var room in rooms.Values)
+                    foreach (var room in rooms)
                     {
-                        room.Remove(nickname);
+                        room.Value.TryRemove(userNo, out _);
+                        if (room.Value.IsEmpty) rooms.TryRemove(room);
                     }
                 }
             }
@@ -482,6 +498,7 @@ namespace KartRider
         {
             public TcpClient Client { get; set; }
             public byte[] Buffer { get; set; }
+            internal uint UserNo { get; set; }
 
             internal readonly object SendLock = new object();
             internal readonly object PendingLock = new object();

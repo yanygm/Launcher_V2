@@ -33,7 +33,7 @@ namespace KartRider.Packet
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
             uint UserID = iPacket.ReadUInt();
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             var room = RoomManager.GetRoom(roomId);
             // 不在房间时 room 为 null：原实现直接取 room.GameType → 空引用 → 踢线
             byte channel = 0;

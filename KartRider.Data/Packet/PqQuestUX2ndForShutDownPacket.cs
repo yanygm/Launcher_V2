@@ -29,7 +29,7 @@ namespace KartRider.Packet
         {
             using (OutPacket outPacket = new OutPacket("PrQuestUX2ndForShutDownPacket"))
             {
-                GameSupport.PrQuestUX2ndPacket(outPacket);
+                QuestProgress.WriteList(session.UserNo, outPacket);
                 session.Client.Send(outPacket);
             }
             return true;

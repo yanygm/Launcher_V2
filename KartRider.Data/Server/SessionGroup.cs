@@ -14,6 +14,17 @@ namespace KartRider
         }
 
         public int TimeAttackStartTicks = 0;
+        public uint UserNo { get; private set; }
+
+        internal bool BindUserNo(uint userNo)
+        {
+            if (!Profile.PlayerIdentity.IsPersistent(userNo) || (UserNo != 0 && UserNo != userNo))
+                return false;
+            UserNo = userNo;
+            return true;
+        }
+
+        internal uint QuestTimeAttackTrack { get; set; }
         internal RandomTrack.Rotation TimeAttackTrackRotation { get; } = new();
         public int SendPlaneCount = 6;
         public int TotalSendPlaneCount = 6;

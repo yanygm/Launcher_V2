@@ -61,12 +61,24 @@ internal static class PlayerIdentity
 
     internal static uint Find(string nickname)
     {
+        if (string.IsNullOrEmpty(nickname)) return 0;
         lock (Gate)
         {
             Load();
             if (ByName.TryGetValue(nickname, out uint userNo)) return userNo;
             string resolved = ResolveNickname(nickname);
             return ByName.GetValueOrDefault(resolved);
+        }
+    }
+
+    // 面向客户端输入：只匹配现在的昵称，不把改名前的历史别名当成目标账号。
+    internal static uint FindCurrent(string nickname)
+    {
+        if (string.IsNullOrEmpty(nickname)) return 0;
+        lock (Gate)
+        {
+            Load();
+            return ByName.GetValueOrDefault(nickname);
         }
     }
 
@@ -84,6 +96,7 @@ internal static class PlayerIdentity
         if (!ClientSession.IsSafeNickname(nickname))
             throw new ArgumentException("无效的玩家昵称", nameof(nickname));
 
+        lock (QuestProgress.ProgressLock)
         lock (Gate)
         {
             Load();
@@ -120,11 +133,12 @@ internal static class PlayerIdentity
         }
     }
 
-    internal static void MoveProfile(string oldName, string newName, string oldPath, string newPath)
+    internal static void MoveProfile(uint userNo, string oldName, string newName, string oldPath, string newPath)
     {
         lock (Gate)
         {
-            uint userNo = GetOrCreate(oldName);
+            if (userNo == 0 || FindCurrent(oldName) != userNo)
+                throw new IOException($"改名前的账号身份已变化：{oldName}");
             if (ByName.ContainsKey(newName)) throw new IOException($"目标昵称已分配 ID：{newName}");
             Directory.Move(oldPath, newPath);
             if (Directory.Exists(oldPath))

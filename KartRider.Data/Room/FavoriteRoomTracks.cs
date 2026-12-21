@@ -50,7 +50,7 @@ internal sealed class FavoriteRoomTracks
                 case "关闭":
                 case "關閉":
                     if (current == null) return "星标随机尚未开启。";
-                    if (!isHost && current._owner != PlayerIdentity.Find(player.Nickname))
+                    if (!isHost && current._owner != player.UserNo)
                         return "只有房主或开启者可以刷新、关闭星标随机。";
                     if (action == "刷新") break;
                     if (busy) return "请回到房间后再关闭星标随机。";
@@ -71,7 +71,7 @@ internal sealed class FavoriteRoomTracks
             try
             {
                 favorites = FavoriteItem.LoadTrackList(owner).GetAllTracks();
-                ownerId = current?._owner ?? ClientManager.GetUserNO(owner);
+                ownerId = current?._owner ?? player.UserNo;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {

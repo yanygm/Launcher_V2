@@ -63,7 +63,8 @@ namespace KartRider
             }
         }
 
-        public string Nickname = "";
+        public string Nickname => PlayerIdentity.FindName(UserNo) ?? "";
+        private uint UserNo { get; }
         public byte BingoItem = 0;
         public byte BingoNum = 0;
         public short BingoCount = 0;
@@ -76,9 +77,13 @@ namespace KartRider
         // 最终大奖单独记录，避免写入 BingoItems，否则会影响正常连线奖励判定
         private bool GrandPrizeGranted = false;
 
-        public BingoData(string nickname)
+        public BingoData(string nickname) : this(PlayerIdentity.FindCurrent(nickname))
         {
-            Nickname = nickname ?? "";
+        }
+
+        internal BingoData(uint userNo)
+        {
+            UserNo = userNo;
         }
 
         /**
@@ -120,12 +125,13 @@ namespace KartRider
          */
         public void Save()
         {
-            if (string.IsNullOrEmpty(Nickname)) return;
-            if (!FileName.FileNames.ContainsKey(Nickname))
-            {
-                FileName.Load(Nickname);
-            }
-            var filename = FileName.FileNames[Nickname];
+            lock (QuestProgress.ProgressLock) SaveCore();
+        }
+
+        private void SaveCore()
+        {
+            var filename = FileName.Load(UserNo);
+            if (filename == null) return;
 
             var data = new BingoSaveData
             {
@@ -150,7 +156,7 @@ namespace KartRider
             {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllText(filename.Bingo_LoadFile, JsonHelper.Serialize(data));
+            JsonHelper.WriteAllTextAtomic(filename.Bingo_LoadFile, JsonHelper.Serialize(data), allowCopyFallback: false);
         }
 
         /**
@@ -158,12 +164,8 @@ namespace KartRider
          */
         public void Load()
         {
-            if (string.IsNullOrEmpty(Nickname)) return;
-            if (!FileName.FileNames.ContainsKey(Nickname))
-            {
-                FileName.Load(Nickname);
-            }
-            var filename = FileName.FileNames[Nickname];
+            var filename = FileName.Load(UserNo);
+            if (filename == null) return;
 
             Reset();
 
@@ -409,24 +411,26 @@ namespace KartRider
     public static class Bingo
     {
         public static Dictionary<byte, uint> bingoGachaSet = new Dictionary<byte, uint>();
-        private static readonly Dictionary<string, BingoData> Datas = new Dictionary<string, BingoData>();
+        private static readonly Dictionary<uint, BingoData> Datas = new();
         private static readonly object SyncRoot = new object();
 
         /**
          * 获取指定昵称的Bingo数据（首次获取时自动从 昵称目录/Bingo.json 加载）
          * 昵称为空时返回临时对象（不缓存、不落盘），避免空引用
          */
-        public static BingoData Get(string nickname)
+        public static BingoData Get(string nickname) => Get(PlayerIdentity.FindCurrent(nickname));
+
+        internal static BingoData Get(uint userNo)
         {
-            if (string.IsNullOrEmpty(nickname))
+            if (userNo == 0)
             {
-                return new BingoData("");
+                return new BingoData(0u);
             }
             lock (SyncRoot)
             {
-                if (Datas.TryGetValue(nickname, out BingoData existing)) return existing;
-                BingoData data = new BingoData(nickname);
-                Datas[nickname] = data;
+                if (Datas.TryGetValue(userNo, out BingoData existing)) return existing;
+                BingoData data = new BingoData(userNo);
+                Datas[userNo] = data;
                 data.Load();
                 return data;
             }
@@ -453,38 +457,23 @@ namespace KartRider
          */
         public static void SpRpLotteryPacket(SessionGroup Parent, ushort lotteryId)
         {
-            Get(Parent.Client.Nickname).SpRpLotteryPacket(Parent, lotteryId);
-        }
-
-        /**
-         * 昵称变更时把缓存迁到新昵称下并重新保存
-         */
-        public static void MigrateNickname(string oldNickname, string newNickname)
-        {
-            if (string.IsNullOrEmpty(oldNickname) || string.IsNullOrEmpty(newNickname)) return;
-            if (oldNickname == newNickname) return;
-            lock (SyncRoot)
-            {
-                if (!Datas.TryGetValue(oldNickname, out BingoData data)) return;
-                Datas.Remove(oldNickname);
-                data.Nickname = newNickname;
-                Datas[newNickname] = data;
-                data.Save();
-            }
+            Get(Parent.UserNo).SpRpLotteryPacket(Parent, lotteryId);
         }
 
         /**
          * 释放指定昵称的缓存（下次获取时重新从文件加载）
          */
-        public static void Unload(string nickname)
+        public static void Unload(string nickname) => Unload(PlayerIdentity.FindCurrent(nickname));
+
+        internal static void Unload(uint userNo)
         {
-            if (string.IsNullOrEmpty(nickname)) return;
+            if (userNo == 0) return;
             lock (SyncRoot)
             {
-                if (Datas.TryGetValue(nickname, out BingoData data))
+                if (Datas.TryGetValue(userNo, out BingoData data))
                 {
                     data.Save();
-                    Datas.Remove(nickname);
+                    Datas.Remove(userNo);
                 }
             }
         }

@@ -26,7 +26,7 @@ public static class MultyPlayer
 {
     public static Dictionary<short, AICharacter> aiCharacterDict = new Dictionary<short, AICharacter>();
     public static Dictionary<short, AIKart> aiKartDict = new Dictionary<short, AIKart>();
-    public static Dictionary<string, byte> StartTimeAttack = new Dictionary<string, byte>();
+    public static readonly ConcurrentDictionary<uint, byte> StartTimeAttack = new();
     public static int[] teamPoints = { 10, 8, 6, 5, 4, 3, 2, 1 };
 
     /// <summary>双人组队专用名次分（第 3 名 6→7）。普通组队/个人仍用 teamPoints。</summary>
@@ -139,14 +139,14 @@ public static class MultyPlayer
         {
             if (player is Player p && !string.IsNullOrEmpty(p.Nickname))
             {
-                room.Ready[p.Nickname] = false;
+                room.Ready[p.UserNo] = false;
             }
         }
         foreach (var player in room.ObIDs)
         {
             if (player is Player p && !string.IsNullOrEmpty(p.Nickname))
             {
-                room.Ready[p.Nickname] = false;
+                room.Ready[p.UserNo] = false;
             }
         }
 
@@ -160,7 +160,7 @@ public static class MultyPlayer
     {
         try
         {
-            foreach (KeyValuePair<string, bool> kv in room.Ready)
+            foreach (KeyValuePair<uint, bool> kv in room.Ready)
             {
                 // 假死玩家未就绪不影响其他玩家，直接跳过
                 if (!kv.Value && HeartbeatMonitor.IsPlayerAlive(kv.Key))
@@ -255,9 +255,9 @@ public static class MultyPlayer
         // 通过判定：开赛包之后收到过任意一个包就通过（TCP 或 UDP 都算，由 MarkPlayerPacket 统一置位）。
         // 实测官服每局都有 GameControlPacket(state=0) 这一个 TCP 包，UDP 也会有若干；
         // 但把门槛设成「UDP 两次」会让开局经常被拖到 10~15 秒（39312 P2P 端口几乎没流量）。
-        bool IsReady(string nick, out string why)
+        bool IsReady(uint userNo, out string why)
         {
-            bool seen = room.Ready.TryGetValue(nick, out bool v) && v;
+            bool seen = room.Ready.TryGetValue(userNo, out bool v) && v;
             why = seen ? "OK" : "无包";
             return seen;
         }
@@ -294,8 +294,7 @@ public static class MultyPlayer
 
                 long elapsed = Environment.TickCount64 - startTicks;
                 var racers = room._slots.OfType<Player>()
-                    .Where(p => !string.IsNullOrEmpty(p.Nickname))
-                    .Select(p => p.Nickname)
+                    .Where(p => p.UserNo != 0)
                     .ToList();
 
                 if (racers.Count == 0)
@@ -310,17 +309,10 @@ public static class MultyPlayer
                     return;
                 }
 
-                var notOk = new List<string>();
-                foreach (string n in racers)
-                {
-                    if (!IsReady(n, out _))
-                    {
-                        notOk.Add(n);
-                    }
-                }
+                bool allReady = racers.All(player => IsReady(player.UserNo, out _));
 
                 // ① 缓冲到点，且全员 TCP/UDP 至少有一个包
-                if (elapsed >= GraceMs && notOk.Count == 0)
+                if (elapsed >= GraceMs && allReady)
                 {
                     Finish($"{GraceMs / 1000} 秒到点，{racers.Count} 人 TCP/UDP 全部通过");
                     return;
@@ -350,10 +342,10 @@ public static class MultyPlayer
                 {
                     lastLog = elapsed;
                     var parts = new List<string>();
-                    foreach (string n in racers)
+                    foreach (Player player in racers)
                     {
-                        IsReady(n, out string w);
-                        parts.Add(n + "(" + w + ")");
+                        IsReady(player.UserNo, out string w);
+                        parts.Add(player.Nickname + "(" + w + ")");
                     }
                     Log.Info($"[Start] 房间 {room.RoomId} 等待开局 {elapsed}ms  " + string.Join(" ", parts));
                 }
@@ -382,27 +374,27 @@ public static class MultyPlayer
                 continue;
             }
             string nick = p.Nickname;
-            bool seen = room.Ready.TryGetValue(nick, out bool v) && v;
+            bool seen = room.Ready.TryGetValue(p.UserNo, out bool v) && v;
             if (seen)
             {
                 continue;   // 已通过，不动
             }
 
-            int slotId = RoomManager.GetPlayerSlotId(room.RoomId, nick);
+            int slotId = RoomManager.GetPlayerSlotId(room.RoomId, p.UserNo);
             if (slotId == -1)
             {
-                room.Ready.TryRemove(nick, out _);
-                room.Heartbeat.TryRemove(nick, out _);
+                room.Ready.TryRemove(p.UserNo, out _);
+                room.Heartbeat.TryRemove(p.UserNo, out _);
                 continue;
             }
 
             Log.Warn($"[Start] 房间 {room.RoomId} 玩家 {nick} 开局检测未通过（15 秒内 TCP/UDP 都没有包），移出房间并断开");
             try
             {
-                RoomManager.RemovePlayer(room.RoomId, (byte)slotId, nick);
+                RoomManager.RemovePlayer(room.RoomId, (byte)slotId, p.UserNo, p.Session);
                 // 只从房间移除而不通知，客户端会永远停在起步界面等 state=1
                 // 直接断开连接，让客户端回到登录界面。
-                SessionGroup sg = ClientManager.GetParent(nick);
+                SessionGroup sg = ClientManager.GetParent(p.UserNo);
 
                 // 让客户端回到自己小屋
                 if (sg != null && sg.Client != null)
@@ -418,8 +410,8 @@ public static class MultyPlayer
             {
                 Log.Warn($"[Start] 移出 {nick} 失败：{ex.Message}");
             }
-            room.Ready.TryRemove(nick, out _);
-            room.Heartbeat.TryRemove(nick, out _);
+            room.Ready.TryRemove(p.UserNo, out _);
+            room.Heartbeat.TryRemove(p.UserNo, out _);
             kicked.Add(nick);
         }
 
@@ -563,7 +555,7 @@ public static class MultyPlayer
             }
         }
 
-        if (room.StartControlTemplate.TryGetValue(p.Nickname, out byte[] tpl) && tpl != null && tpl.Length >= 8)
+        if (room.StartControlTemplate.TryGetValue(p.UserNo, out byte[] tpl) && tpl != null && tpl.Length >= 8)
         {
             byte[] echo = new byte[tpl.Length];
             Buffer.BlockCopy(tpl, 0, echo, 0, tpl.Length);
@@ -861,7 +853,7 @@ public static class MultyPlayer
                 Log.Debug($"[Mode] 房间 {room.RoomId} 丢弃过期结算定时器（局号 {epoch} / 结束刻 {endTicks}）");
                 return;
             }
-            SettleRoom(room);
+            SettleRoom(room, epoch);
         });
         onceTimer.AutoReset = false;
         onceTimer.Start();
@@ -906,7 +898,7 @@ public static class MultyPlayer
     /// 抓包（夺旗赛/死斗/挑战者）都是这个顺序；反过来先发 state=4 时，客户端会用默认值
     /// 把结算阶段建好，夺旗赛的队伍比分就变成 0:0。
     /// </summary>
-    internal static void SettleRoom(GameRoom room)
+    internal static void SettleRoom(GameRoom room, int? expectedEpoch = null)
     {
         if (room == null)
         {
@@ -915,7 +907,8 @@ public static class MultyPlayer
 
         lock (room.Sync)
         {
-            if (room.SettleTriggered)
+            if (room.SettleTriggered || !room.Started || room.StartTicks == 0 || room.EndTicks == 0
+                || (expectedEpoch.HasValue && expectedEpoch.Value != room.RaceEpoch))
             {
                 return;
             }
@@ -930,6 +923,7 @@ public static class MultyPlayer
         room.SnapshotMembers = null; // 用后清除
 
         int startedPlayerCount = room.StartedPlayerCount;
+        uint playedTrack = room.RaceTrack;
         uint settleTick = room.EndTicks + (deathMatch || GameModes.IsChallenger(room.GameType) ? 3000u : 6000u);
         int retryRoomId = room.RoomId;
         byte retryMode = room.ModeByte;
@@ -941,7 +935,7 @@ public static class MultyPlayer
         if (GameModes.CampaignSeriesEnabled && GameModes.IsChallenger(room.GameType))
         {
             int thisRound = room.CampaignRound;
-            var campaign = GameResultPacket(room, menbers, timeData, startedPlayerCount);
+            var campaign = GameResultPacket(room, menbers, timeData, startedPlayerCount, playedTrack);
             SendControlEcho(room, 4, settleTick);
 
             if (campaign.Final)
@@ -974,7 +968,7 @@ public static class MultyPlayer
             {
                 BroadcastFlagScore(room);
             }
-            GameResultPacket(room, menbers, timeData, startedPlayerCount);
+            GameResultPacket(room, menbers, timeData, startedPlayerCount, playedTrack);
         }
 
         if (deathMatch)
@@ -991,7 +985,7 @@ public static class MultyPlayer
 
         if (!scoreMode)
         {
-            GameResultPacket(room, menbers, timeData, startedPlayerCount);
+            GameResultPacket(room, menbers, timeData, startedPlayerCount, playedTrack);
         }
         else if (teamFlag)
         {
@@ -1300,7 +1294,7 @@ public static class MultyPlayer
                 {
                     outPacket.WriteInt(p.PlayerType); // Player Type, 2 = RoomMaster, 3 = AutoReady, 4 = Observer, 5 = Preparing, 7 = AI
                 }
-                outPacket.WriteUInt(ClientManager.GetUserNO(p.Nickname));
+                 outPacket.WriteUInt(p.UserNo);
                 IPEndPoint client = ClientManager.ClientToIPEndPoint(pConfig.Rider.ClientId);
                 // 端点无法解析时仅对该字段补占位，其余内容照常写入
                 outPacket.WriteEndPoint(client == null ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(client.Address, pConfig.Rider.P2pPort));
@@ -1412,7 +1406,7 @@ public static class MultyPlayer
                     Log.Info($"[GrSlotDataPacket] Warning: ProfileConfig incomplete for observer {p.Nickname}, using defaults");
                 }
                 outPacket.WriteInt(p.PlayerType);
-                outPacket.WriteUInt(ClientManager.GetUserNO(p.Nickname));
+                 outPacket.WriteUInt(p.UserNo);
                 IPEndPoint client = ClientManager.ClientToIPEndPoint(pConfig.Rider.ClientId);
                 // 端点无法解析时仅对该字段补占位，其余内容照常写入
                 outPacket.WriteEndPoint(client == null ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(client.Address, pConfig.Rider.P2pPort));
@@ -1430,7 +1424,7 @@ public static class MultyPlayer
 
     internal static void GrSessionDataPacket(SessionGroup Parent)
     {
-        int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+        int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
         var room = RoomManager.GetRoom(roomId);
         if (room == null)
         {
@@ -1500,7 +1494,7 @@ public static class MultyPlayer
                         using var deny = new OutPacket("GrReplyStartPacket");
                         deny.WriteInt(DenyStartDenied);
                         Parent.Client.Send(deny);
-                        if (RoomManager.GetPlayer(roomId, Parent.Client.Nickname) is Player player)
+                        if (RoomManager.GetPlayer(roomId, Parent.UserNo) is Player player)
                             GrRiderTalkPacket.SendPrivateLines(Parent, player.ID, "星标列表中没有适合当前模式的赛道，请刷新或关闭星标随机。");
                         return;
                     }
@@ -1531,6 +1525,7 @@ public static class MultyPlayer
                     GameModes.TrackGameType(room.GameType), GameModes.IsChallenger(room.GameType),
                     GameModes.IsRpMode(room.GameType), GameModes.IsRpSpeedMode(room.GameType));
             room.trackTemp = track;
+            room.RaceTrack = track;
             // 抽到的地图必须留痕：出问题时能一眼看出是哪张图（随机图导致闪退的排查依赖这条）
             Log.Info($"[Start] 房间 {room.RoomId} 抽到地图：{RandomTrack.GetTrackName(track)} (0x{track:X8})，随机选项={room.track}");
 
@@ -1575,7 +1570,7 @@ public static class MultyPlayer
             {
                 if (hbMember is Player hbPlayer && !string.IsNullOrEmpty(hbPlayer.Nickname))
                 {
-                    room.Heartbeat[hbPlayer.Nickname] = 0;
+                    room.Heartbeat[hbPlayer.UserNo] = 0;
                 }
             }
             room.ReadinessCollect = true;
@@ -1629,7 +1624,7 @@ public static class MultyPlayer
             // 改成实际地图之后 AI 反而不动了，先退回旧行为。
             bool forceTrackType = GameModes.TrackGameType(room.GameType) != null
                                   && !GameModes.IsChallenger(room.GameType);
-            GrSlotDataPacket(roomId, oPacket, true, p.Nickname, forceTrackType ? room.trackTemp : null);
+            GrSlotDataPacket(roomId, oPacket, true, p.Nickname, forceTrackType ? room.RaceTrack : null);
             oPacket.WriteInt();
 
             //kart data
@@ -1638,7 +1633,7 @@ public static class MultyPlayer
             // RP 赛：用本局分配到的那辆车（素车：不叠加任何改装/飞宠）
             bool rpKart = false;
             bool rpGood = false;
-            if (room.IsRpRoom && room.RpKarts.TryGetValue(p.Nickname, out var rpAssign))
+            if (room.IsRpRoom && room.RpKarts.TryGetValue(p.UserNo, out var rpAssign))
             {
                 rpKart = true;
                 rpGood = rpAssign.IsGood;
@@ -1675,7 +1670,7 @@ public static class MultyPlayer
                     oPacket.WriteEncFloat(spec[5]);
                 }
             }
-            oPacket.WriteUInt(room.trackTemp); //track name hash
+            oPacket.WriteUInt(room.RaceTrack); //track name hash
             oPacket.WriteString("008a000445d4dd3c21fc030e");
             oPacket.WriteInt(10000);
 
@@ -1704,7 +1699,7 @@ public static class MultyPlayer
                 oPacket.WriteInt(0);
             }
             //oPacket.WriteString("[applied param]\r\ntransAccelFactor='1.8555' driftEscapeForce='4720' steerConstraint='24.95' normalBoosterTime='3860' \r\npartsBoosterLock='1' \r\n\r\n[equipped / default parts param]\r\ntransAccelFactor='1.86' driftEscapeForce='2120' steerConstraint='2.7' normalBoosterTime='860' \r\n\r\n\r\n[gamespeed param]\r\ntransAccelFactor='-0.0045' driftEscapeForce='2600' steerConstraint='22.25' normalBoosterTime='3000' \r\n\r\n\r\n[factory enchant param]\r\n");
-            Log.Debug($"Track : {RandomTrack.GetTrackName(room.trackTemp)}");
+            Log.Debug($"Track : {RandomTrack.GetTrackName(room.RaceTrack)}");
 
             // 道具 RP 的「道具换位卡」：客户端收到 GrGetBokbulBokSlotChanger 才会给卡。
             // 按这名玩家本局车的等级取概率（好运默认 30% / 霉运默认 0%），抽中才单独发给他。
@@ -1857,7 +1852,7 @@ public static class MultyPlayer
         byte slot = room.DuoTeam
             ? RoomManager.AddDuoPlayer(roomId, Parent.Client.Nickname, 2, Parent)
             : RoomManager.AddPlayer(roomId, Parent.Client.Nickname, 0, 2, Parent);
-        Player player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+        Player player = RoomManager.GetPlayer(roomId, Parent.UserNo);
         if (slot == 255 || player == null)
         {
             using (OutPacket outPacket = new OutPacket("ChJoinRoomReplyPacket"))
@@ -1985,6 +1980,9 @@ public static class MultyPlayer
     }
 
     public static void BroadCast(int roomId, OutPacket outPacket, string Self = "", byte team = 0)
+        => BroadCast(roomId, outPacket, PlayerIdentity.FindCurrent(Self), team);
+
+    internal static void BroadCast(int roomId, OutPacket outPacket, uint exceptUserNo, byte team = 0)
     {
         var room = RoomManager.GetRoom(roomId);
         if (room == null)
@@ -1996,7 +1994,7 @@ public static class MultyPlayer
         {
             if (member is Player p)
             {
-                if (Self != p.Nickname)
+                if (exceptUserNo != p.UserNo)
                 {
                     try
                     {
@@ -2014,7 +2012,7 @@ public static class MultyPlayer
         {
             if (member is Player p)
             {
-                if (Self != p.Nickname)
+                if (exceptUserNo != p.UserNo)
                 {
                     if (team == 0)
                     {
@@ -2700,7 +2698,7 @@ public static class MultyPlayer
     }
 
     static CampaignRoundResult GameResultPacket(GameRoom room, RoomMember[] members, Dictionary<int, uint> timeData,
-        int startedPlayerCount)
+        int startedPlayerCount, uint playedTrack)
     {
         int playerCount = 0;
         int aiCount = 0;
@@ -2875,6 +2873,7 @@ public static class MultyPlayer
             Log.Info($"[Perfect][完胜] 队伍 {winnerTeam} 全员完赛且全员名次领先对手");
         }
 
+        QuestProgress.RecordRound(room, playedTrack, members, timeData, ranking, startedPlayerCount, winnerTeam);
         // 自动计分：把本局结果交给计分器（个人累计名次分 / 组队累计胜场）
         RoomScore.OnRoundEnd(room, members, ranking, timeData, winnerTeam);
 
@@ -2887,7 +2886,7 @@ public static class MultyPlayer
             {
                 if (member is Player p4)
                 {
-                    var rawConfig = ProfileService.GetProfileConfig(p4.Nickname);
+                    var rawConfig = ProfileService.GetProfileConfig(p4.UserNo);
                     // 档案不完整时用空档案兜底：记录照常写入，仅档案相关字段（装备/俱乐部/奖励）补默认值
                     bool p4Complete = rawConfig?.Rider != null && rawConfig?.RiderItem != null;
                     var p4Config = p4Complete ? rawConfig : new ProfileConfig();
@@ -2911,7 +2910,7 @@ public static class MultyPlayer
                     ushort resultKartId = (challenger || GameModes.IsCrossover(room.GameType)
                         || GameModes.IsFlagMode(room.GameType) || GameModes.IsDeathMatch(room.GameType))
                         ? (ushort)0xFFFF : p4Config.RiderItem.Set_Kart;
-                    if (!challenger && room.IsRpRoom && room.RpKarts.TryGetValue(p4.Nickname, out var rpResult))
+                        if (!challenger && room.IsRpRoom && room.RpKarts.TryGetValue(p4.UserNo, out var rpResult))
                     {
                         resultKartId = rpResult.KartId;
                     }
@@ -2952,7 +2951,7 @@ public static class MultyPlayer
                         outPacket.WriteUInt(reward.Lucci); // Earned Lucci
                         p4Config.Rider.Lucci += reward.Lucci;
                         outPacket.WriteUInt(p4Config.Rider.Lucci);
-                        ProfileService.Save(p4.Nickname, p4Config);
+                        ProfileService.Save(p4.UserNo, p4Config);
                     }
                     else
                     {
@@ -3004,7 +3003,7 @@ public static class MultyPlayer
                     outPacket.WriteBytes(new byte[40]);
                     outPacket.WriteHexString("FF");
                     outPacket.WriteBytes(new byte[37]);
-                    ClubInfo p4Club = ClubStore.GetByNickname(p4.Nickname);
+                    ClubInfo p4Club = ClubStore.GetByPlayer(p4.UserNo);
                     outPacket.WriteInt(p4Club == null ? 0 : p4Club.Logo);
                     if (room.GameType == GameModes.DeathMatchTeam)
                     {
@@ -3114,6 +3113,7 @@ public static class MultyPlayer
                     SlotId = p.SlotId,
                     ID = p.ID,
                     Nickname = p.Nickname,
+                    UserNo = p.UserNo,
                     PlayerType = p.PlayerType,
                     Team = p.Team,
                     Session = p.Session,

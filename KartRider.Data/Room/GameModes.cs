@@ -100,6 +100,9 @@ public static class GameModes
     public static bool IsScoreMode(byte gameType) =>
         IsFlagMode(gameType) || gameType == DeathMatchTeam;
 
+    /// <summary>合理的冲线用时（5 秒至 4 小时），排除未完赛标记与无效成绩。</summary>
+    internal static bool IsValidFinishTime(uint time) => time >= 5000 && time <= 4u * 60 * 60 * 1000;
+
     /// <summary>会使用道具箱的模式（决定 AI 车辆池 / 随机赛道池）。</summary>
     public static bool IsItemEnabled(byte gameType) =>
         gameType == 2 || gameType == 4 || IsFlagMode(gameType) || IsDeathMatch(gameType)

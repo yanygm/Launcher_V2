@@ -30,7 +30,7 @@ namespace KartRider.Packet
             // IDA: SpRqBingoGachaInfoPacket = int + int
             if (inPacket.Available >= 4) inPacket.ReadInt();
             if (inPacket.Available >= 4) inPacket.ReadInt();
-            var bingo = Bingo.Get(session.Client.Nickname);
+            var bingo = Bingo.Get(session.UserNo);
             Log.Info($"[Bingo {DateTime.Now:HH:mm:ss.fff}] [{session.Client.Nickname}] 请求面板 SpRqBingoGachaInfoPacket 格子={bingo.BingoNumsList.Count} 已获取={bingo.BingoNums.Count(n => n.Value == 1)} 道具={bingo.BingoItem}");
             using (OutPacket outPacket = new OutPacket("SpRpBingoGachaInfoPacket"))
             {

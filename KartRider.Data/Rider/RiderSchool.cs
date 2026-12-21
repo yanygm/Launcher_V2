@@ -271,8 +271,7 @@ namespace RiderData
         }
 
         /// <summary>玩家当前进入的培训中心（由 PqStartTrainingCenter 记录，1~3）。</summary>
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> CurrentTrainingCenter =
-            new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, byte> CurrentTrainingCenter = new();
 
         /// <summary>PqStartTrainingCenter：记住玩家当前所在的培训中心（通关上报只带关卡序号）。</summary>
         public static void BeginTrainingCenter(SessionGroup session, byte centerId)
@@ -292,7 +291,7 @@ namespace RiderData
             {
                 center = 1;
             }
-            CurrentTrainingCenter[nickname] = center;
+            CurrentTrainingCenter[session.UserNo] = center;
             Log.Info($"[RiderSchool] {nickname} 进入车手学院 中心{center}（原始值 {centerId}）");
         }
 
@@ -341,7 +340,7 @@ namespace RiderData
             }
 
             // 中心来自 PqStartTrainingCenter；上报值本身是该中心内的关卡序号
-            if (!CurrentTrainingCenter.TryGetValue(nickname, out byte center))
+            if (!CurrentTrainingCenter.TryGetValue(session.UserNo, out byte center))
             {
                 center = 1;
             }

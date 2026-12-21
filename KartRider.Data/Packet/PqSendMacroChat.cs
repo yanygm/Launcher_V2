@@ -39,14 +39,14 @@ namespace KartRider.Packet
 
         internal static bool HandleCore(SessionGroup Parent, int type, byte id)
         {
-            var roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            var roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             var room = RoomManager.GetRoom(roomId);
             if (room == null)
             {
                 return true;
             }
 
-            Player player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+            Player player = RoomManager.GetPlayer(roomId, Parent.UserNo);
             if (player == null)
             {
                 return true;
@@ -56,7 +56,7 @@ namespace KartRider.Packet
             string message = (type == 0 ? options?.QuickMsg : options?.TeamQuickMsg)?.GetValueOrDefault(id) ?? "";
             using (OutPacket outPacket = new OutPacket("PcSendMacroChat"))
             {
-                outPacket.WriteUInt(ClientManager.GetUserNO(Parent.Client.Nickname));
+                outPacket.WriteUInt(Parent.UserNo);
                 outPacket.WriteInt(type);
                 outPacket.WriteByte(id);
                 outPacket.WriteString(message);

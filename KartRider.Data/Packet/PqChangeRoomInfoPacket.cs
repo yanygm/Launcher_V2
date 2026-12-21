@@ -37,7 +37,7 @@ namespace KartRider.Packet
 
             int LimitTime = iPacket.ReadInt();
             byte RKeyAllowed = iPacket.ReadByte();
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             if (roomId == -1)
             {
                 Log.Info($"TryGetRoomId Failed, Parent.Client.Nickname = {Parent.Client.Nickname}");

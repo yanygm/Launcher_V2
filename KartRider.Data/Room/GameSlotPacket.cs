@@ -16,14 +16,14 @@ public class SlotData
 
     public static void GameSlotPacket(SessionGroup Parent, InPacket iPacket)
     {
-        int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+        int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
         var room = RoomManager.GetRoom(roomId);
         if (room == null)
         {
             return;
         }
 
-        Player player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+        Player player = RoomManager.GetPlayer(roomId, Parent.UserNo);
         int id = iPacket.ReadInt();
         uint item = iPacket.ReadUInt();
         byte type = iPacket.ReadByte();

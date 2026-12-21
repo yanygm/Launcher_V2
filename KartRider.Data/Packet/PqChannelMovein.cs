@@ -39,12 +39,13 @@ namespace KartRider.Packet
             // 换频道 = 新连接 + 用 UserNO 重新握手。这里若查不到昵称，绝不能"静默 return"：
             // 不回包会让客户端一直等，表现为整个游戏卡死。优先用账号级映射，
             // 其次退回本连接已有的昵称；都拿不到才断开（让客户端显式重连，而不是空等）。
-            string nickname = ClientManager.GetNickname(UserNO);
+            ClientManager.UserNOToNickname.TryGetValue(UserNO, out string nickname);
             if (string.IsNullOrEmpty(nickname))
             {
                 nickname = Parent.Client.Nickname;
+                UserNO = Parent.UserNo;
             }
-            if (string.IsNullOrEmpty(nickname))
+            if (string.IsNullOrEmpty(nickname) || !Parent.BindUserNo(UserNO))
             {
                 Metrics.Inc(ref Metrics.ProtocolErrors);
                 Log.Warn($"[ChannelMoveIn] 未知 UserNO={UserNO}（{Parent.Client.GetRemoteAddress()}），断开连接以避免客户端空等");

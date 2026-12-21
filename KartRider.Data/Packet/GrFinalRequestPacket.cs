@@ -17,7 +17,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(session.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(session.UserNo);
             var room = RoomManager.GetRoom(roomId);
             Log.Info($"[Mode] {session.Client.Nickname} 完成结算（房间 {roomId}，模式 {(room == null ? "-" : GameModes.Name(room.GameType))}）");
             // 这个包是「结算画面看完了」的唯一证据：客户端进了结算画面才会发。

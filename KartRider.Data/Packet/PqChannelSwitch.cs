@@ -71,7 +71,7 @@ namespace KartRider.Packet
                 }
                 return true;
             }
-            StartTimeAttack[Parent.Client.Nickname] = channelData.CreateSpeed;
+            StartTimeAttack[Parent.UserNo] = channelData.CreateSpeed;
             Log.Info($"Channel Switch, channel = {channelData.Name}");
 
             // 获取服务器IP地址

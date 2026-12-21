@@ -77,6 +77,9 @@ namespace Profile
         /// </summary>
         public bool ReadDuplicateLpkFiles { get; set; } = false;
 
+        /// <summary>允许全体玩家签到在游戏数据配置的开放时间内启用。</summary>
+        public bool EnableMissionAttendance { get; set; } = true;
+
         public string Proxy { get; set; } = "https://gh-proxy.com/";
 
         public string PatchUrl { get; set; } = "";
@@ -113,6 +116,8 @@ namespace Profile
     {
         [JsonInclude]
         public uint UserNo { get; internal set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public long LastQuestLucciRewardId { get; set; }
 
         public ProfileConfig()
         {

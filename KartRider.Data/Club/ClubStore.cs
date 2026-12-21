@@ -423,12 +423,16 @@ namespace KartRider
 
         /// <summary>按昵称找玩家所在俱乐部（只看正式成员，不含申请中的）。</summary>
         public static ClubInfo GetByNickname(string nickname)
+            => GetByPlayer(PlayerIdentity.FindCurrent(nickname), nickname);
+
+        internal static ClubInfo GetByPlayer(uint userNo) => GetByPlayer(userNo, PlayerIdentity.FindName(userNo));
+
+        private static ClubInfo GetByPlayer(uint userNo, string nickname)
         {
             if (string.IsNullOrEmpty(nickname)) return null;
             lock (Gate)
             {
                 var clubs = Data.Clubs;
-                uint userNo = PlayerIdentity.Find(nickname);
                 return clubs.Find(club => club.Members.Exists(m => IsPlayer(m, nickname, userNo)));
             }
         }
@@ -447,7 +451,7 @@ namespace KartRider
         public static ClubMember GetMember(ClubInfo club, string nickname)
         {
             if (club == null || string.IsNullOrEmpty(nickname)) return null;
-            uint userNo = PlayerIdentity.Find(nickname);
+            uint userNo = PlayerIdentity.FindCurrent(nickname);
             return club.Members.Find(m => IsPlayer(m, nickname, userNo));
         }
 
@@ -659,7 +663,8 @@ namespace KartRider
             name = name?.Trim();
             remaining = 0;
             result = ClubCreateResult.Unavailable;
-            if (string.IsNullOrEmpty(nickname)) return null;
+            uint userNo = PlayerIdentity.FindCurrent(nickname);
+            if (userNo == 0) return null;
             lock (Gate)
             {
                 var config = ProfileService.GetProfileConfig(nickname);
@@ -710,7 +715,7 @@ namespace KartRider
                 };
                 club.Members.Add(new ClubMember
                 {
-                    UserNo = ClientManager.GetUserNO(nickname),
+                    UserNo = userNo,
                     Nickname = nickname,
                     Grade = 5,
                     JoinDate = DateTime.Now,
@@ -736,7 +741,8 @@ namespace KartRider
         /// </summary>
         public static ClubJoinResult Apply(uint clubId, string nickname)
         {
-            if (string.IsNullOrEmpty(nickname)) return ClubJoinResult.NotFound;
+            uint userNo = PlayerIdentity.FindCurrent(nickname);
+            if (userNo == 0) return ClubJoinResult.NotFound;
             lock (Gate)
             {
                 ClubInfo club = Get(clubId);
@@ -747,7 +753,6 @@ namespace KartRider
                 if (club.Members.Count >= club.MaxMembers) return ClubJoinResult.Full;
                 if (club.AutoJoin == 0 && club.Waiting.Count >= WaitingCapacity) return ClubJoinResult.WaitingFull;
 
-                uint userNo = ClientManager.GetUserNO(nickname);
                 var member = new ClubMember
                 {
                     UserNo = userNo,
@@ -1094,7 +1099,8 @@ namespace KartRider
                 var config = ProfileService.GetProfileConfig(nickname);
                 remaining = config?.Rider?.Lucci ?? 0;
                 ClubMember member = GetMember(club, nickname);
-                if (member == null) return 13;
+                uint userNo = PlayerIdentity.FindCurrent(nickname);
+                if (member == null || userNo == 0) return 13;
                 if (units is not (1 or 3 or 5 or 10)) return 14;
                 uint cost = units * DonationLucciPerUnit;
                 if (remaining < cost || club.Bank > uint.MaxValue - units || member.Donated > uint.MaxValue - units)
@@ -1103,7 +1109,7 @@ namespace KartRider
                 member.Donated += units;
                 club.Donations.Insert(0, new ClubDonation
                 {
-                    UserNo = ClientManager.GetUserNO(nickname),
+                    UserNo = userNo,
                     Nickname = member.Nickname,
                     Date = DateTime.Now
                 });

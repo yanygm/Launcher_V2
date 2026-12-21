@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using ExcData;
 using KartRider.IO.Packet;
@@ -11,18 +12,18 @@ namespace KartRider;
 
 public class MyRoom
 {
-    public string[] Players = new string[8];
+    public uint[] Players = new uint[8];
 }
 
 public class MyRoomData
 {
-    public static Dictionary<string, MyRoom> MyRooms = new Dictionary<string, MyRoom>(StringComparer.Ordinal);
-    private static readonly Dictionary<string, string> _memberToOwner = new Dictionary<string, string>(StringComparer.Ordinal);
+    private static readonly Dictionary<uint, MyRoom> MyRooms = new();
+    private static readonly Dictionary<uint, uint> _memberToOwner = new();
     private static readonly object _lock = new object();
 
-    public static MyRoom GetOrCreateRoom(string owner)
+    private static MyRoom GetOrCreateRoom(uint owner)
     {
-        if (string.IsNullOrEmpty(owner))
+        if (owner == 0)
             return null;
 
         lock (_lock)
@@ -36,15 +37,15 @@ public class MyRoomData
         }
     }
 
-    public static bool TryEnterMyRoom(string owner, string member)
+    public static bool TryEnterMyRoom(string owner, string member) =>
+        TryEnterMyRoom(PlayerIdentity.FindCurrent(owner), PlayerIdentity.FindCurrent(member));
+
+    private static bool TryEnterMyRoom(uint owner, uint member)
     {
-        if (string.IsNullOrEmpty(owner) || string.IsNullOrEmpty(member))
+        if (owner == 0 || member == 0)
             return false;
 
-        if (owner != member && !ClientManager.NicknameToUserNO.ContainsKey(owner))
-            return false;
-
-        string previousOwner = null;
+        uint previousOwner = 0;
         bool added = false;
 
         lock (_lock)
@@ -68,7 +69,7 @@ public class MyRoomData
                 for (int i = 1; i < 8; i++)
                 {
                     if (room.Players[i] == member)
-                        room.Players[i] = null;
+                        room.Players[i] = 0;
                 }
 
                 room.Players[0] = member;
@@ -84,7 +85,7 @@ public class MyRoomData
 
                 for (int i = 1; i < 8; i++)
                 {
-                    if (room.Players[i] == null)
+                    if (room.Players[i] == 0)
                     {
                         room.Players[i] = member;
                         _memberToOwner[member] = owner;
@@ -100,7 +101,7 @@ public class MyRoomData
             _memberToOwner[member] = owner;
         }
 
-        if (!string.IsNullOrEmpty(previousOwner) && !string.Equals(previousOwner, owner, StringComparison.Ordinal))
+        if (previousOwner != 0 && previousOwner != owner)
         {
             BroadcastRoomSlotData(previousOwner);
         }
@@ -108,12 +109,14 @@ public class MyRoomData
         return true;
     }
 
-    public static bool TryLeaveMyRoom(string member)
+    public static bool TryLeaveMyRoom(string member) => TryLeaveMyRoom(PlayerIdentity.FindCurrent(member));
+
+    internal static bool TryLeaveMyRoom(uint member)
     {
-        if (string.IsNullOrEmpty(member))
+        if (member == 0)
             return false;
 
-        string owner;
+        uint owner;
         bool removed;
 
         lock (_lock)
@@ -132,31 +135,9 @@ public class MyRoomData
         return removed;
     }
 
-    internal static void OnPlayerRenamed(string oldName, string newName)
+    private static bool RemoveMemberFromRoom(uint owner, uint member)
     {
-        lock (_lock)
-        {
-            if (MyRooms.Remove(oldName, out var ownedRoom))
-            {
-                MyRooms[newName] = ownedRoom;
-                foreach (string guest in ownedRoom.Players)
-                    if (guest != null) _memberToOwner[guest] = newName;
-            }
-            if (_memberToOwner.Remove(oldName, out string owner))
-            {
-                _memberToOwner[newName] = owner;
-                if (MyRooms.TryGetValue(owner, out var room))
-                {
-                    int slot = Array.IndexOf(room.Players, oldName);
-                    if (slot >= 0) room.Players[slot] = newName;
-                }
-            }
-        }
-    }
-
-    private static bool RemoveMemberFromRoom(string owner, string member)
-    {
-        if (string.IsNullOrEmpty(owner) || string.IsNullOrEmpty(member))
+        if (owner == 0 || member == 0)
             return false;
 
         if (!MyRooms.TryGetValue(owner, out var room))
@@ -167,7 +148,7 @@ public class MyRoomData
         {
             if (room.Players[i] == member)
             {
-                room.Players[i] = null;
+                room.Players[i] = 0;
                 removed = true;
                 break;
             }
@@ -188,35 +169,31 @@ public class MyRoomData
 
         for (int i = 0; i < 8; i++)
         {
-            if (!string.IsNullOrEmpty(room.Players[i]))
+            if (room.Players[i] != 0)
                 return false;
         }
         return true;
     }
 
     public static string[] GetRoomPlayers(string owner)
+        => GetRoomPlayers(PlayerIdentity.FindCurrent(owner)).Select(PlayerIdentity.FindName).Where(name => name != null).ToArray();
+
+    internal static uint[] GetRoomPlayers(uint ownerId)
     {
-        if (string.IsNullOrEmpty(owner))
-            return Array.Empty<string>();
+        if (ownerId == 0)
+            return Array.Empty<uint>();
 
         lock (_lock)
         {
-            if (!MyRooms.TryGetValue(owner, out var room))
-                return Array.Empty<string>();
-
-            var result = new List<string>(8);
-            for (int i = 0; i < 8; i++)
-            {
-                if (!string.IsNullOrEmpty(room.Players[i]))
-                    result.Add(room.Players[i]);
-            }
-            return result.ToArray();
+            if (!MyRooms.TryGetValue(ownerId, out var room))
+                return Array.Empty<uint>();
+            return room.Players.Where(userNo => userNo != 0).ToArray();
         }
     }
 
-    private static void BroadcastRoomSlotData(string owner)
+    private static void BroadcastRoomSlotData(uint owner)
     {
-        if (string.IsNullOrEmpty(owner))
+        if (owner == 0)
             return;
 
         MyRoom room;
@@ -229,18 +206,17 @@ public class MyRoomData
         if (room == null)
             return;
 
-        var sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sent = new HashSet<uint>();
         for (int i = 0; i < 8; i++)
         {
-            string member = room.Players[i];
-            if (string.IsNullOrEmpty(member) || sent.Contains(member))
+            uint member = room.Players[i];
+            if (member == 0 || !sent.Add(member))
                 continue;
 
-            sent.Add(member);
             SessionGroup session = ClientManager.GetParent(member);
             if (session != null)
             {
-                RmSlotDataPacket(session, member);
+                RmSlotDataPacket(session, session.Client.Nickname);
             }
         }
     }
@@ -249,7 +225,8 @@ public class MyRoomData
     {
         string owner = string.IsNullOrEmpty(nickname) ? Nickname : nickname;
 
-        if (!string.Equals(owner, Nickname, StringComparison.OrdinalIgnoreCase) && !ClientManager.NicknameToUserNO.ContainsKey(owner))
+        uint ownerId = string.IsNullOrEmpty(nickname) ? Parent.UserNo : PlayerIdentity.FindCurrent(owner);
+        if (ownerId == 0)
         {
             ChRpEnterMyRoomPacket(Parent, 3);
             return;
@@ -270,7 +247,7 @@ public class MyRoomData
 
         EnsureProfileLoaded(owner);
 
-        if (!TryEnterMyRoom(owner, Nickname))
+        if (!TryEnterMyRoom(ownerId, Parent.UserNo))
         {
             ChRpEnterMyRoomPacket(Parent, 1);
             return;
@@ -340,8 +317,9 @@ public class MyRoomData
 
     public static void RmRiderTalkPacket(string Nickname, string Message)
     {
-        string owner = GetRoomOwnerByNickname(Nickname);
-        if (string.IsNullOrEmpty(owner))
+        uint userNo = PlayerIdentity.FindCurrent(Nickname);
+        uint owner = GetRoomOwner(userNo);
+        if (owner == 0)
             return;
 
         MyRoom room;
@@ -357,7 +335,7 @@ public class MyRoomData
         int slotIndex = -1;
         for (int i = 0; i < 8; i++)
         {
-            if (string.Equals(room.Players[i], Nickname, StringComparison.OrdinalIgnoreCase))
+            if (room.Players[i] == userNo)
             {
                 slotIndex = i;
                 break;
@@ -371,11 +349,11 @@ public class MyRoomData
         {
             outPacket.WriteInt(slotIndex);
             outPacket.WriteString(Message);
-            var sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sent = new HashSet<uint>();
             for (int i = 0; i < 8; i++)
             {
-                string member = room.Players[i];
-                if (string.IsNullOrEmpty(member) || string.Equals(member, Nickname, StringComparison.OrdinalIgnoreCase))
+                uint member = room.Players[i];
+                if (member == 0 || member == userNo)
                     continue;
 
                 if (!sent.Add(member))
@@ -390,18 +368,17 @@ public class MyRoomData
         }
     }
 
-    public static string GetRoomOwnerByNickname(string nickname)
+    public static string GetRoomOwnerByNickname(string nickname) =>
+        PlayerIdentity.FindName(GetRoomOwner(PlayerIdentity.FindCurrent(nickname)));
+
+    internal static uint GetRoomOwner(uint userNo)
     {
-        if (string.IsNullOrEmpty(nickname))
-            return null;
+        if (userNo == 0) return 0;
 
         lock (_lock)
         {
-            if (MyRooms.ContainsKey(nickname))
-                return nickname;
-            if (_memberToOwner.TryGetValue(nickname, out var owner))
-                return owner;
-            return null;
+            if (MyRooms.ContainsKey(userNo)) return userNo;
+            return _memberToOwner.GetValueOrDefault(userNo);
         }
     }
 
@@ -444,8 +421,9 @@ public class MyRoomData
         outPacket.WriteByte(0xFF);
     }
 
-    private static void WritePlayerSlot(OutPacket outPacket, string nickname)
+    private static void WritePlayerSlot(OutPacket outPacket, uint userNo)
     {
+        string nickname = PlayerIdentity.FindName(userNo);
         if (string.IsNullOrEmpty(nickname))
         {
             WriteEmptySlot(outPacket);
@@ -453,14 +431,9 @@ public class MyRoomData
         }
 
         EnsureProfileLoaded(nickname);
-        if (!ClientManager.NicknameToUserNO.ContainsKey(nickname))
-        {
-            WriteEmptySlot(outPacket);
-            return;
-        }
         var profile = ProfileService.GetProfileConfig(nickname);
 
-        outPacket.WriteUInt(ClientManager.GetUserNO(nickname));
+        outPacket.WriteUInt(userNo);
         outPacket.WriteEndPoint(GetPlayerEndPoint(nickname));
         outPacket.WriteEndPoint(new IPEndPoint(IPAddress.Any, 0));
         outPacket.WriteString(nickname);
@@ -476,11 +449,11 @@ public class MyRoomData
     {
         using (OutPacket outPacket = new OutPacket("RmSlotDataPacket"))
         {
-            string owner = GetRoomOwnerByNickname(Nickname);
+            uint owner = GetRoomOwner(Parent.UserNo);
             MyRoom room = null;
             lock (_lock)
             {
-                if (!string.IsNullOrEmpty(owner) && MyRooms.TryGetValue(owner, out var foundRoom))
+                if (MyRooms.TryGetValue(owner, out var foundRoom))
                 {
                     room = foundRoom;
                 }
@@ -507,7 +480,7 @@ public class MyRoomData
 
     public static void ChRpSecedeMyRoomPacket(SessionGroup Parent, string Nickname)
     {
-        TryLeaveMyRoom(Nickname);
+        TryLeaveMyRoom(Parent.UserNo);
         using (OutPacket outPacket = new OutPacket("ChRpSecedeMyRoomPacket"))
         {
             outPacket.WriteByte(1);

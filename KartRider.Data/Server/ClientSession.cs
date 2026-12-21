@@ -123,6 +123,10 @@ namespace KartRider
                 iPacket.Position = 0;
                 uint hash = iPacket.ReadUInt();
                 var packetEmu = (PacketName)hash;
+                if (Parent.UserNo != 0 && !ReferenceEquals(ClientManager.GetParent(Parent.UserNo), Parent)
+                    && packetEmu != PacketName.PqLogin && packetEmu != PacketName.PqChannelMovein
+                    && packetEmu != PacketName.PqCnAuthenLogin)
+                    return;
 
                 // 先记录、后分发：聊天服(MsgrServer)的包原来在 Dispatch 命中后直接 return，会被漏记。
                 // 用底层缓冲直接记录，避免每包 ToArray() 复制。
@@ -136,7 +140,7 @@ namespace KartRider
                     return;
 
                 // 开局等待期：任意包都算“客户端已就绪”（UDP 同步包要等进赛道才发，不可靠）
-                RoomManager.MarkPlayerPacket(this.Parent.Client.Nickname);
+                RoomManager.MarkPlayerPacket(Parent.UserNo);
 
                 // 内置处理器与 Mod 使用同一套 IPacketHandler 机制，但放在 Mod 之后执行。
                 // throwOnHandlerError: 保持原来的包级异常日志（OnPacket 的 catch）不变。

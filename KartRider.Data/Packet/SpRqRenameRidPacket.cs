@@ -76,14 +76,20 @@ namespace KartRider.Packet
 
                 try
                 {
-                    userNo = ClientManager.GetUserNO(oldNickname);
+                    userNo = session.UserNo;
+                    if (userNo == 0)
+                    {
+                        SendResult(session, 1);
+                        return true;
+                    }
                     if (!ClubStore.PreparePlayerRename(userNo, oldNickname))
                     {
                         SendResult(session, 1);
                         return true;
                     }
                     TrackRankData.PreparePlayerRename(userNo, oldNickname);
-                    ClientManager.MovePlayerProfile(oldNickname, newNickname, filename.NicknameDir, newfile);
+                    AdminWeb.PreparePlayerRename(userNo, oldNickname);
+                    ClientManager.MovePlayerProfile(userNo, oldNickname, newNickname, filename.NicknameDir, newfile);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -97,10 +103,7 @@ namespace KartRider.Packet
             }
 
             AdminHistory.OnPlayerRenamed(userNo, oldNickname, newNickname);
-            Bingo.MigrateNickname(oldNickname, newNickname);
             RoomManager.OnNicknameChanged(oldNickname, newNickname);
-            MyRoomData.OnPlayerRenamed(oldNickname, newNickname);
-            UdpServer.OnNicknameChanged(oldNickname, newNickname);
             if (ProfileService.SettingConfig.Name == oldNickname)
             {
                 ProfileService.SettingConfig.Name = newNickname;

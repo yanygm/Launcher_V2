@@ -24,6 +24,7 @@ public class Gift
     public string Message { get; set; }
     public int ID { get; set; }
     public string Giver { get; set; }
+    public uint GiverUserNo { get; set; }
     public bool Received { get; set; } = false;
 }
 
@@ -162,66 +163,46 @@ public static class CouponList
 
     public static void GiveGift(SessionGroup Parent, string UserName, uint stockId, string Message, string Password)
     {
+        uint recipient = PlayerIdentity.FindCurrent(UserName);
+        bool sent = false;
+        lock (QuestProgress.ProgressLock)
+        {
+            var files = FileName.Load(recipient);
+            if (Parent.UserNo != 0 && files != null && Stock.TryGet(stockId, out var items) && items.Count > 0)
+            {
+                var gifts = LoadGifts(files);
+                if (gifts != null)
+                {
+                    gifts.Add(new Gift
+                    {
+                        ID = gifts.Select(gift => gift.ID).DefaultIfEmpty().Max() + 1,
+                        stockId = stockId,
+                        Sent = DateTime.Now,
+                        Receive = DateTime.Now,
+                        Message = Message,
+                        Giver = Parent.Client.Nickname,
+                        GiverUserNo = Parent.UserNo
+                    });
+                    JsonHelper.WriteAllTextAtomic(files.GiveGift_LoadFile, JsonHelper.Serialize(gifts), allowCopyFallback: false);
+                    sent = true;
+                }
+            }
+        }
         using (OutPacket outPacket = new OutPacket("PrCnChkPassword"))
         {
-            outPacket.WriteByte(1); // 0-密码错误;1-密码正确
+            outPacket.WriteByte(sent ? (byte)1 : (byte)0);
             Parent.Client.Send(outPacket);
         }
-
-        if (!FileName.FileNames.ContainsKey(UserName))
-        {
-            FileName.Load(UserName);
-        }
-        var filename = FileName.FileNames[UserName];
-        var GiftList = new List<Gift>();
-        if (File.Exists(filename.GiveGift_LoadFile))
-        {
-            try
-            {
-                GiftList = JsonHelper.DeserializeNoBom<List<Gift>>(filename.GiveGift_LoadFile) ?? new List<Gift>();
-            }
-            catch
-            {
-                GiftList = new List<Gift>();
-            }
-        }
-
-        // ID 为列表最大 ID + 1，不存在则为 1
-        int newId = GiftList.Count > 0 ? GiftList.Max(g => g.ID) + 1 : 1;
-
-        var gift = new Gift
-        {
-            ID = newId,
-            stockId = stockId,
-            Sent = DateTime.Now,
-            Receive = DateTime.Now,
-            Message = Message,
-            Giver = Parent.Client.Nickname
-        };
-        GiftList.Add(gift);
-
-        File.WriteAllText(filename.GiveGift_LoadFile, JsonHelper.Serialize(GiftList));
     }
+
+    private static List<Gift> LoadGifts(fileName files) => files == null ? null :
+        File.Exists(files.GiveGift_LoadFile) ? JsonHelper.DeserializeNoBom<List<Gift>>(files.GiveGift_LoadFile) : new List<Gift>();
 
     public static void GetGiftList(SessionGroup Parent, bool Received = false)
     {
-        if (!FileName.FileNames.ContainsKey(Parent.Client.Nickname))
-        {
-            FileName.Load(Parent.Client.Nickname);
-        }
-        var filename = FileName.FileNames[Parent.Client.Nickname];
-        var GiftList = new List<Gift>();
-        if (File.Exists(filename.GiveGift_LoadFile))
-        {
-            try
-            {
-                GiftList = JsonHelper.DeserializeNoBom<List<Gift>>(filename.GiveGift_LoadFile) ?? new List<Gift>();
-            }
-            catch
-            {
-                GiftList = new List<Gift>();
-            }
-        }
+        List<Gift> GiftList;
+        lock (QuestProgress.ProgressLock)
+            GiftList = LoadGifts(FileName.Load(Parent.UserNo)) ?? new List<Gift>();
 
         if (Received == false)
         {
@@ -256,7 +237,7 @@ public static class CouponList
                         outPacket.WriteDateTime(Gift.Receive);
                         outPacket.WriteString(Gift.Message);
                         outPacket.WriteInt(Gift.ID);
-                        outPacket.WriteString(Gift.Giver);
+                        outPacket.WriteString(PlayerIdentity.FindName(Gift.GiverUserNo) ?? Gift.Giver);
                         outPacket.WriteBool(Gift.Received);
                         outPacket.WriteHexString("FF FF FF 7F");
                     }
@@ -278,7 +259,7 @@ public static class CouponList
                     outPacket.WriteDateTime(Gift.Receive);
                     outPacket.WriteString(Gift.Message);
                     outPacket.WriteInt(Gift.ID);
-                    outPacket.WriteString(Gift.Giver);
+                    outPacket.WriteString(PlayerIdentity.FindName(Gift.GiverUserNo) ?? Gift.Giver);
                     outPacket.WriteBool(Gift.Received);
                     outPacket.WriteHexString("FF FF FF 7F");
                 }
@@ -289,99 +270,52 @@ public static class CouponList
 
     public static void ReceiveGift(SessionGroup Parent, int giftId)
     {
-        if (!FileName.FileNames.ContainsKey(Parent.Client.Nickname))
+        bool received = false;
+        lock (QuestProgress.ProgressLock)
         {
-            FileName.Load(Parent.Client.Nickname);
-        }
-        var filename = FileName.FileNames[Parent.Client.Nickname];
-        var GiftList = new List<Gift>();
-        if (File.Exists(filename.GiveGift_LoadFile))
-        {
-            try
+            var files = FileName.Load(Parent.UserNo);
+            var gifts = LoadGifts(files);
+            var gift = gifts?.FirstOrDefault(candidate => candidate.ID == giftId && !candidate.Received);
+            if (gift != null && Stock.TryGet(gift.stockId, out _))
             {
-                GiftList = JsonHelper.DeserializeNoBom<List<Gift>>(filename.GiveGift_LoadFile) ?? new List<Gift>();
-            }
-            catch
-            {
-                GiftList = new List<Gift>();
+                gift.Received = true;
+                gift.Receive = DateTime.Now;
+                JsonHelper.WriteAllTextAtomic(files.GiveGift_LoadFile, JsonHelper.Serialize(gifts), allowCopyFallback: false);
+                Stock.GetStockItem(Parent, gift.stockId);
+                received = true;
             }
         }
-
-        var gift = GiftList.FirstOrDefault(g => g.ID == giftId && !g.Received);
-        if (gift != null)
-        {
-            using (OutPacket outPacket = new OutPacket("SpRepReceiveGiftPacket"))
-            {
-                outPacket.WriteInt(0);
-                Parent.Client.Send(outPacket);
-            }
-            gift.Received = true;
-            gift.Receive = DateTime.Now;
-            File.WriteAllText(filename.GiveGift_LoadFile, JsonHelper.Serialize(GiftList));
-            Stock.GetStockItem(Parent, gift.stockId);
-        }
-        else
-        {
-            using (OutPacket outPacket = new OutPacket("SpRepReceiveGiftPacket"))
-            {
-                outPacket.WriteInt(1);
-                Parent.Client.Send(outPacket);
-            }
-        }
+        using var packet = new OutPacket("SpRepReceiveGiftPacket");
+        packet.WriteInt(received ? 0 : 1);
+        Parent.Client.Send(packet);
     }
 
     public static void Delete(SessionGroup Parent, int giftId, bool Receive = false)
     {
-        if (!FileName.FileNames.ContainsKey(Parent.Client.Nickname))
-        {
-            FileName.Load(Parent.Client.Nickname);
-        }
-        var filename = FileName.FileNames[Parent.Client.Nickname];
-        var GiftList = new List<Gift>();
-        if (File.Exists(filename.GiveGift_LoadFile))
-        {
-            try
-            {
-                GiftList = JsonHelper.DeserializeNoBom<List<Gift>>(filename.GiveGift_LoadFile) ?? new List<Gift>();
-            }
-            catch
-            {
-                GiftList = new List<Gift>();
-            }
-        }
-
         string packetName = Receive ? "SpRepDeleteReceiveLogPacket" : "SpRepDeleteGiftPacket";
-
-        var gift = GiftList.FirstOrDefault(g => g.ID == giftId);
-        if (gift != null)
+        bool removed = false;
+        lock (QuestProgress.ProgressLock)
         {
-            using (OutPacket outPacket = new OutPacket(packetName))
+            var files = FileName.Load(Parent.UserNo);
+            var gifts = LoadGifts(files);
+            var gift = gifts?.FirstOrDefault(candidate => candidate.ID == giftId);
+            if (gift != null)
             {
-                outPacket.WriteInt(0);
-                Parent.Client.Send(outPacket);
-            }
-            GiftList.Remove(gift);
-            File.WriteAllText(filename.GiveGift_LoadFile, JsonHelper.Serialize(GiftList));
-        }
-        else
-        {
-            using (OutPacket outPacket = new OutPacket(packetName))
-            {
-                outPacket.WriteInt(1);
-                Parent.Client.Send(outPacket);
+                gifts.Remove(gift);
+                JsonHelper.WriteAllTextAtomic(files.GiveGift_LoadFile, JsonHelper.Serialize(gifts), allowCopyFallback: false);
+                removed = true;
             }
         }
+        using var packet = new OutPacket(packetName);
+        packet.WriteInt(removed ? 0 : 1);
+        Parent.Client.Send(packet);
     }
 
     public static void GetRewardBox(SessionGroup Parent)
     {
-        if (!FileName.FileNames.ContainsKey(Parent.Client.Nickname))
-        {
-            FileName.Load(Parent.Client.Nickname);
-        }
-        var filename = FileName.FileNames[Parent.Client.Nickname];
+        var filename = FileName.Load(Parent.UserNo);
         var RewardBoxList = new List<RewardBox>();
-        if (File.Exists(filename.RewardBox_LoadFile))
+        if (filename != null && File.Exists(filename.RewardBox_LoadFile))
         {
             try
             {
@@ -393,6 +327,7 @@ public static class CouponList
             }
         }
 
+        RewardBoxList.AddRange(QuestProgress.GetStockRewards(Parent.UserNo));
         if (RewardBoxList.Count <= 0)
         {
             using (OutPacket outPacket = new OutPacket("SpRpEnterRewardBoxStage"))
@@ -430,13 +365,23 @@ public static class CouponList
 
     public static void ReceiveReward(SessionGroup Parent, long RewardBoxId, uint stockId)
     {
-        if (!FileName.FileNames.ContainsKey(Parent.Client.Nickname))
+        bool? questClaim = QuestProgress.ClaimStockReward(Parent, RewardBoxId, stockId);
+        if (questClaim.HasValue)
         {
-            FileName.Load(Parent.Client.Nickname);
+            using var reply = new OutPacket("SpRpReceiveRewardItemPacket");
+            reply.WriteInt(questClaim.Value ? 0 : 1);
+            Parent.Client.Send(reply);
+            return;
         }
-        var filename = FileName.FileNames[Parent.Client.Nickname];
+        lock (QuestProgress.ProgressLock)
+            ReceiveLegacyReward(Parent, RewardBoxId, stockId);
+    }
+
+    private static void ReceiveLegacyReward(SessionGroup Parent, long RewardBoxId, uint stockId)
+    {
+        var filename = FileName.Load(Parent.UserNo);
         var RewardBoxList = new List<RewardBox>();
-        if (File.Exists(filename.RewardBox_LoadFile))
+        if (filename != null && File.Exists(filename.RewardBox_LoadFile))
         {
             try
             {
@@ -456,7 +401,7 @@ public static class CouponList
                 Parent.Client.Send(outPacket);
             }
             RewardBoxList.Remove(RewardBox);
-            File.WriteAllText(filename.RewardBox_LoadFile, JsonHelper.Serialize(RewardBoxList));
+            JsonHelper.WriteAllTextAtomic(filename.RewardBox_LoadFile, JsonHelper.Serialize(RewardBoxList), allowCopyFallback: false);
             Stock.GetStockItem(Parent, stockId);
         }
         else

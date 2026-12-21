@@ -43,6 +43,7 @@ namespace KartRider
                 Log.Debug("开始按需读取游戏Data内文件(lpk)...");
                 Log.Debug("==============================");
                 regionCode = archives.DetectRegionCode();
+                LoadMissionAttendance(archives, regionCode);
 
                 // 只登记名字、不解密：随机池校验要覆盖所有分包（含补丁包）里的赛道资源
                 foreach (string rawPath in archives.AllPaths)
@@ -454,6 +455,26 @@ namespace KartRider
                                     // 包内通常同时存在当前赛季与下一赛季，必须按 seasonPeriod 选出生效的那条
                                     GameSupport.questInfo = GameSupport.SelectActiveKartPassQuestInfo(doc.Descendants("kartPassQuestInfo"));
                                 }
+                            }
+                            if (fullName == $"zeta_/{regionCode}/quest/kartPassQuestPreset.xml" || fullName == $"zeta/{regionCode}/quest/kartPassQuestPreset.xml")
+                            {
+                                using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(packFileInfo.GetData()));
+                                QuestProgress.LoadPassPresets(XDocument.Load(stream));
+                            }
+                            if (fullName == $"zeta_/{regionCode}/quest/QuestSystem.xml" || fullName == $"zeta/{regionCode}/quest/QuestSystem.xml")
+                            {
+                                using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(packFileInfo.GetData()));
+                                QuestProgress.LoadRestrictions(XDocument.Load(stream));
+                            }
+                            if (fullName == $"zeta_/{regionCode}/content/kartPass/kartPassReward.xml" || fullName == $"zeta/{regionCode}/content/kartPass/kartPassReward.xml")
+                            {
+                                using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(packFileInfo.GetData()));
+                                QuestProgress.LoadPassRewards(XDocument.Load(stream));
+                            }
+                            if (fullName == $"zeta_/{regionCode}/content/kartPass/kartPassPoint.xml" || fullName == $"zeta/{regionCode}/content/kartPass/kartPassPoint.xml")
+                            {
+                                using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(packFileInfo.GetData()));
+                                QuestProgress.LoadPassPoints(XDocument.Load(stream));
                             }
                             if (fullName == $"zeta_/{regionCode}/scenario/scenario.xml" || fullName == $"zeta/{regionCode}/scenario/scenario.xml")
                             {
@@ -1312,7 +1333,7 @@ namespace KartRider
                 RandomTrack.AddTrack(id, GetAttributeText(xe, "name"), gameType,
                     GetBoolAttribute(xe, "basicAi"),
                     GetBoolAttribute(xe, "isOnlyItemTrack"),
-                    IsTrackBlocked(xe));
+                    IsTrackBlocked(xe), ReadTrackLength(xe));
                 if (!baseGameTypes.ContainsKey(id))
                 {
                     baseGameTypes.Add(id, gameType);
@@ -1338,12 +1359,43 @@ namespace KartRider
                     RandomTrack.AddTrack($"{refId}_{suffix}", GetAttributeText(xe, "name"), gameType,
                         GetBoolAttribute(xe, "basicAi"),
                         GetBoolAttribute(xe, "isOnlyItemTrack"),
-                        IsTrackBlocked(xe));
+                        IsTrackBlocked(xe), ReadTrackLength(xe));
                 }
             }
             processVariant("track_crz", "crz");
             processVariant("track_rvs", "rvs");
             Log.Info($"[Track] {sourceName}: 共 {total} 条赛道节点，新增 {RandomTrack.TrackList.Count - before} 条，跳过 {skipped} 条，TrackList 现有 {RandomTrack.TrackList.Count} 条");
+        }
+
+        private static int ReadTrackLength(XmlElement track) =>
+            int.TryParse(GetAttributeText(track, "length"), out int length) && length > 0 ? length : 0;
+
+        private static void LoadMissionAttendance(LpkResourceManager archives, string region)
+        {
+            IEnumerable<XDocument> ReadTables(string fileName)
+            {
+                foreach (string prefix in new[] { "zeta_", "zeta" })
+                {
+                    string path = $"{prefix}/{region}/loginEvent/missionAttend/{fileName}";
+                    foreach ((byte[] data, string source) in archives.ReadAllSources(path, includeDuplicates: true))
+                    {
+                        XDocument document;
+                        try
+                        {
+                            using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data));
+                            document = XDocument.Load(stream);
+                        }
+                        catch (XmlException ex)
+                        {
+                            Log.Warn($"[签到] {path}（{source}）解析失败: {ex.Message}");
+                            continue;
+                        }
+                        yield return document;
+                    }
+                }
+            }
+
+            MissionAttendance.LoadTables(ReadTables("missionAttendConfig.xml"), ReadTables("missionAttendQuest.xml"));
         }
 
         private static List<int> CountChildren(XElement element, int level, List<int> childCounts)
@@ -1424,6 +1476,14 @@ namespace KartRider
                 $"zeta/{region}/quest/QuestAutomation.xml",
                 $"zeta_/{region}/quest/kartPassQuestAutomation.xml",
                 $"zeta/{region}/quest/kartPassQuestAutomation.xml",
+                $"zeta_/{region}/quest/kartPassQuestPreset.xml",
+                $"zeta/{region}/quest/kartPassQuestPreset.xml",
+                $"zeta_/{region}/quest/QuestSystem.xml",
+                $"zeta/{region}/quest/QuestSystem.xml",
+                $"zeta_/{region}/content/kartPass/kartPassReward.xml",
+                $"zeta/{region}/content/kartPass/kartPassReward.xml",
+                $"zeta_/{region}/content/kartPass/kartPassPoint.xml",
+                $"zeta/{region}/content/kartPass/kartPassPoint.xml",
                 $"zeta_/{region}/scenario/scenario.xml",
                 $"zeta/{region}/scenario/scenario.xml",
                 $"zeta_/{region}/shop/data/item.kml",
@@ -1755,12 +1815,12 @@ namespace KartRider
             /// 同一路径同时存在于基础包与补丁包时，只看第一份会漏掉补丁里的条目；
             /// 上层拿到多份后按条目主键合并去重即可。
             /// </summary>
-            public List<(byte[] Data, string Archive)> ReadAllSources(string key)
+            public List<(byte[] Data, string Archive)> ReadAllSources(string key, bool includeDuplicates = false)
             {
                 var result = new List<(byte[] Data, string Archive)>();
                 if (key == null || !_records.TryGetValue(key, out List<RecordEntry> entries)) return result;
                 // 设置关掉时回到旧行为：每个虚拟路径只读第一份
-                int count = ReadDuplicateSources ? entries.Count : 1;
+                int count = includeDuplicates || ReadDuplicateSources ? entries.Count : 1;
                 for (int i = 0; i < count; i++)
                 {
                     string archiveName = System.IO.Path.GetFileName(entries[i].Archive.Path);

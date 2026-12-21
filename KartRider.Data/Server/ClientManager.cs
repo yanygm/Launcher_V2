@@ -19,9 +19,8 @@ public static class ClientManager
     // 线程安全的集合，存储所有客户端会话（键：客户端唯一标识 IP:端口，值：会话对象）
     private static readonly ConcurrentDictionary<string, SessionGroup> _clientSessions = new(StringComparer.Ordinal);
 
-    // 昵称 → 会话索引。原实现每次收包都用 ConcurrentDictionary.Values.FirstOrDefault 线性扫描
-    // （Values 会锁住所有桶并复制一份），玩家越多越慢；这里改成 O(1) 查找。
-    private static readonly ConcurrentDictionary<string, SessionGroup> _byNickname = new(StringComparer.Ordinal);
+    // 同一账号只索引当前游戏会话；按会话引用清理旧连接。
+    private static readonly ConcurrentDictionary<uint, SessionGroup> _byUserNo = new();
 
     public static ConcurrentDictionary<string, uint> NicknameToUserNO = new(StringComparer.Ordinal);
     public static ConcurrentDictionary<uint, string> UserNOToNickname = new();
@@ -96,29 +95,20 @@ public static class ClientManager
         Volatile.Read(ref _pendingConnect)?.TrySetResult(session);
     }
 
-    /// <summary>维护 昵称 → 会话 索引。Session.Nickname 变更时调用。</summary>
+    /// <summary>昵称绑定后登记当前账号会话；改名不会换索引键。</summary>
     public static void BindNickname(SessionGroup group, string oldNickname, string newNickname)
     {
-        if (group == null)
-        {
-            return;
-        }
-        if (!string.IsNullOrEmpty(oldNickname)
-            && _byNickname.TryGetValue(oldNickname, out SessionGroup oldGroup)
-            && ReferenceEquals(oldGroup, group))
-        {
-            _byNickname.TryRemove(oldNickname, out _);
-        }
+        if (group == null || group.UserNo == 0) return;
         if (!string.IsNullOrEmpty(newNickname))
         {
-            // 改名时 MovePlayerProfile 已把同一个会话迁到新键，保留原登录记录。
-            bool existingBinding = _byNickname.TryGetValue(newNickname, out var mapped) && ReferenceEquals(mapped, group);
-            _byNickname[newNickname] = group;
+            // 改名仍使用同一个会话和固定账号。
+            bool existingBinding = ReferenceEquals(GetParent(group.UserNo), group);
+            _byUserNo[group.UserNo] = group;
             if (existingBinding) return;
             try
             {
                 string ip = AdminHistory.SplitIp(group.Client?.GetRemoteAddress());
-                AdminHistory.OnLogin(newNickname, ip);
+                AdminHistory.OnLogin(group.UserNo, newNickname, ip);
             }
             catch { }
         }
@@ -211,14 +201,8 @@ public static class ClientManager
     {
         string nickname = client.Client?.Nickname;
 
-        bool ownsNickname = false;
-        if (!string.IsNullOrEmpty(nickname)
-            && _byNickname.TryGetValue(nickname, out SessionGroup current)
-            && ReferenceEquals(current, client))
-        {
-            _byNickname.TryRemove(nickname, out _);
-            ownsNickname = true;
-        }
+        bool ownsNickname = client.UserNo != 0
+            && ((ICollection<KeyValuePair<uint, SessionGroup>>)_byUserNo).Remove(new(client.UserNo, client));
 
         // 房间槽位：按 Session 引用匹配，**不再依赖"昵称索引是否指向我"**
         bool removedSlot = false;
@@ -233,12 +217,13 @@ public static class ClientManager
 
         if (ownsNickname)
         {
-            try { AdminHistory.OnLogout(nickname); } catch { }
-            try { MyRoomData.TryLeaveMyRoom(nickname); } catch { }
+            OnlineTimeEvent.EndSession(client.UserNo, DateTime.Now);
+            try { AdminHistory.OnLogout(client.UserNo); } catch { }
+            try { MyRoomData.TryLeaveMyRoom(client.UserNo); } catch { }
             try
             {
-                UdpServer.RemoveClient(nickname);
-                Bingo.Unload(nickname);
+                UdpServer.RemoveClient(client.UserNo);
+                Bingo.Unload(client.UserNo);
                 CleanupSessionCaches(nickname);
             }
             catch (Exception ex)
@@ -246,7 +231,7 @@ public static class ClientManager
                 Log.Warn($"[ClientManager] 清理玩家 {nickname} 缓存异常：{ex.Message}");
             }
             // 好友下线推送（有 3 秒防抖，切频道不会误报）
-            try { NotifyFriendLoginout(nickname, false); } catch { }
+            try { NotifyFriendLoginout(client.UserNo, false); } catch { }
         }
         else if (!string.IsNullOrEmpty(nickname) && !removedSlot)
         {
@@ -288,13 +273,13 @@ public static class ClientManager
     // 所以服务端绝不能反复推完整列表，只补对方还没有的那一条。
     private static readonly ConcurrentDictionary<uint, HashSet<uint>> _friendKnown = new();
 
-    internal static void MarkFriendListDelivered(string nickname, IEnumerable<uint> userNOs)
+    internal static void MarkFriendListDelivered(uint userNo, IEnumerable<uint> userNOs)
     {
-        if (string.IsNullOrEmpty(nickname))
+        if (userNo == 0)
         {
             return;
         }
-        HashSet<uint> set = _friendKnown.GetOrAdd(GetUserNO(nickname), _ => new HashSet<uint>());
+        HashSet<uint> set = _friendKnown.GetOrAdd(userNo, _ => new HashSet<uint>());
         lock (set)
         {
             set.Clear();
@@ -321,14 +306,14 @@ public static class ClientManager
             return;
         }
         var list = new List<KeyValuePair<uint, string>>();
-        foreach (SessionGroup group in new List<SessionGroup>(_clientSessions.Values))
+        foreach (SessionGroup group in _byUserNo.Values)
         {
             string other = group?.Client?.Nickname;
-            if (string.IsNullOrEmpty(other) || string.Equals(other, me, StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(other) || group.UserNo == self.UserNo)
             {
                 continue;
             }
-            uint no = GetUserNO(other);
+            uint no = group.UserNo;
             if (no != 0)
             {
                 list.Add(new KeyValuePair<uint, string>(no, other));
@@ -341,9 +326,9 @@ public static class ClientManager
         }
     }
 
-    private static bool IsFriendKnown(string nickname, uint userNO)
+    private static bool IsFriendKnown(uint player, uint userNO)
     {
-        if (!_friendKnown.TryGetValue(GetUserNO(nickname), out HashSet<uint> set))
+        if (!_friendKnown.TryGetValue(player, out HashSet<uint> set))
         {
             return false;
         }
@@ -353,9 +338,9 @@ public static class ClientManager
         }
     }
 
-    private static void MarkFriendKnown(string nickname, uint userNO)
+    private static void MarkFriendKnown(uint player, uint userNO)
     {
-        HashSet<uint> set = _friendKnown.GetOrAdd(GetUserNO(nickname), _ => new HashSet<uint>());
+        HashSet<uint> set = _friendKnown.GetOrAdd(player, _ => new HashSet<uint>());
         lock (set)
         {
             set.Add(userNO);
@@ -370,14 +355,13 @@ public static class ClientManager
     ///       已经有 → 只发 7 字节状态通知。
     /// 下线：只发状态通知，不推列表。延迟 3 秒防抖，避免切频道闪烁。
     /// </summary>
-    public static void NotifyFriendLoginout(string nickname, bool online)
+    public static void NotifyFriendLoginout(string nickname, bool online) =>
+        NotifyFriendLoginout(PlayerIdentity.FindCurrent(nickname), online);
+
+    internal static void NotifyFriendLoginout(uint userNo, bool online)
     {
-        if (string.IsNullOrEmpty(nickname))
-        {
-            return;
-        }
-        uint userNo = PlayerIdentity.Find(nickname);
-        if (userNo == 0) return;
+        string nickname = PlayerIdentity.FindName(userNo);
+        if (nickname == null) return;
         if (online)
         {
             _friendOfflineSeq.TryRemove(userNo, out _);
@@ -403,7 +387,7 @@ public static class ClientManager
                 return;
             }
             string currentName = PlayerIdentity.FindName(userNo);
-            if (currentName == null || GetParent(currentName) != null)
+            if (currentName == null || GetParent(userNo) != null)
             {
                 return; // 已经重新登录（换频道），不发下线
             }
@@ -413,21 +397,21 @@ public static class ClientManager
 
     private static void BroadcastFriendState(uint userNO, string nickname, ushort state)
     {
-        foreach (SessionGroup group in new List<SessionGroup>(GetClients()))
+        foreach (SessionGroup group in _byUserNo.Values)
         {
             string other = group?.Client?.Nickname;
-            if (string.IsNullOrEmpty(other) || string.Equals(other, nickname, StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(other) || group.UserNo == userNO)
             {
                 continue;
             }
             try
             {
-                if (state == 1 && !IsFriendKnown(other, userNO))
+                if (state == 1 && !IsFriendKnown(group.UserNo, userNO))
                 {
                     // 新好友：只推这一条（追加语义，推整表会导致名单重复）
                     GameSupport.SendMsgrFriendListOf(group, repeat: true,
                         new List<KeyValuePair<uint, string>> { new KeyValuePair<uint, string>(userNO, nickname) });
-                    MarkFriendKnown(other, userNO);
+                    MarkFriendKnown(group.UserNo, userNO);
                     continue;
                 }
                 using (OutPacket outPacket = new OutPacket("PrNotifyFriendLoginoutPacket"))
@@ -448,7 +432,7 @@ public static class ClientManager
     public static List<string> GetOnlinePlayers()
     {
         List<string> OnlinePlayers = new List<string>();
-        foreach (var session in _clientSessions.Values)
+        foreach (var session in _byUserNo.Values)
         {
             if (!string.IsNullOrEmpty(session.Client.Nickname))
             {
@@ -462,14 +446,9 @@ public static class ClientManager
 
     public static int OnlineCount => _clientSessions.Count;
 
-    public static SessionGroup GetParent(string nickname)
-    {
-        if (string.IsNullOrEmpty(nickname))
-        {
-            return null;
-        }
-        return _byNickname.TryGetValue(nickname, out SessionGroup group) ? group : null;
-    }
+    public static SessionGroup GetParent(string nickname) => GetParent(PlayerIdentity.FindCurrent(nickname));
+
+    internal static SessionGroup GetParent(uint userNo) => _byUserNo.GetValueOrDefault(userNo);
 
     // 生成客户端唯一标识（IP:端口）
     public static string GetClientId(IPEndPoint endPoint)
@@ -505,7 +484,7 @@ public static class ClientManager
         {
             return false;
         }
-        if (!_byNickname.TryGetValue(nickname, out SessionGroup group) || group?.Client?.Socket == null)
+        if (GetParent(nickname) is not SessionGroup group || group.Client?.Socket == null)
         {
             return false;
         }
@@ -544,10 +523,8 @@ public static class ClientManager
     public static void RestoreNicknameIndex(string nickname, SessionGroup oldGroup, SessionGroup currentGroup)
     {
         if (string.IsNullOrEmpty(nickname) || oldGroup?.Client == null) return;
-        if (_byNickname.TryGetValue(nickname, out SessionGroup g) && ReferenceEquals(g, currentGroup))
-        {
-            _byNickname[nickname] = oldGroup;
-        }
+        if (oldGroup.UserNo == currentGroup.UserNo)
+            _byUserNo.TryUpdate(oldGroup.UserNo, oldGroup, currentGroup);
     }
 
     public static uint GetUserNO(string Nickname)
@@ -558,6 +535,7 @@ public static class ClientManager
         }
         Nickname = PlayerIdentity.ResolveNickname(Nickname);
 
+        lock (QuestProgress.ProgressLock)
         lock (SyncLock)
         {
             if (NicknameToUserNO.TryGetValue(Nickname, out uint existingUserNO))
@@ -572,20 +550,14 @@ public static class ClientManager
         }
     }
 
-    public static string GetNickname(uint UserNO)
-    {
-        if (UserNOToNickname.TryGetValue(UserNO, out string nickname))
-        {
-            return nickname;
-        }
-        return null;
-    }
+    public static string GetNickname(uint UserNO) => PlayerIdentity.FindName(UserNO);
 
-    internal static void MovePlayerProfile(string oldName, string newName, string oldPath, string newPath)
+    internal static void MovePlayerProfile(uint userNo, string oldName, string newName, string oldPath, string newPath)
     {
+        lock (QuestProgress.ProgressLock)
         lock (SyncLock)
         {
-            PlayerIdentity.MoveProfile(oldName, newName, oldPath, newPath);
+            PlayerIdentity.MoveProfile(userNo, oldName, newName, oldPath, newPath);
             FileName.Forget(oldName);
             FileName.Forget(newName);
             UpdateNickname(oldName, newName);
@@ -608,11 +580,5 @@ public static class ClientManager
             UserNOToNickname[userNO] = newNickname;
         }
 
-        _byNickname.TryRemove(oldNickname, out SessionGroup group);
-        if (group != null)
-        {
-            _byNickname[newNickname] = group;
-        }
-        ProfileService.OnNicknameChanged(oldNickname, newNickname);
     }
 }

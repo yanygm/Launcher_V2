@@ -29,8 +29,7 @@ namespace KartRider.Packet
     {
         private const int DuplicateWindowMs = 3000;
 
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> LastReplyTicks =
-            new System.Collections.Concurrent.ConcurrentDictionary<string, long>(StringComparer.Ordinal);
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<uint, long> LastReplyTicks = new();
 
         public override PacketName TargetPacket => PacketName.PqLoginVipInfo;
 
@@ -38,16 +37,16 @@ namespace KartRider.Packet
         {
             string nickname = session.Client.Nickname ?? "";
             long now = Environment.TickCount64;
-            if (!string.IsNullOrEmpty(nickname))
+            if (session.UserNo != 0)
             {
-                if (LastReplyTicks.TryGetValue(nickname, out long last) && now - last < DuplicateWindowMs)
+                if (LastReplyTicks.TryGetValue(session.UserNo, out long last) && now - last < DuplicateWindowMs)
                 {
                     return true;
                 }
-                LastReplyTicks[nickname] = now;
+                LastReplyTicks[session.UserNo] = now;
             }
 
-            var vipConfig = ProfileService.GetProfileConfig(session.Client.Nickname);
+            var vipConfig = ProfileService.GetProfileConfig(session.UserNo);
             int premium = vipConfig?.Rider?.Premium ?? 0;
             int points = premium switch
             {

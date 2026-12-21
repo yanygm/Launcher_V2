@@ -17,6 +17,7 @@ public class GameRoom
     public string RoomName { get; set; } = "";
     public uint track { get; set; } = 0;
     public uint trackTemp { get; set; } = 0;
+    internal uint RaceTrack { get; set; }
     internal RandomTrack.Rotation TrackRotation { get; } = new();
     internal FavoriteRoomTracks FavoriteTracks { get; set; }
     /// <summary>AI 房在建房时已固定地图（官服行为）：开局不再随机，直接用 trackTemp。</summary>
@@ -131,7 +132,7 @@ public class GameRoom
     public bool IsRpRoom { get; set; }
 
     /// <summary>本局分配到的车辆：昵称 → (车辆ID, 是否好运车)。每局开赛前重算，结算后清空。</summary>
-    public ConcurrentDictionary<string, RpKartAssign> RpKarts { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public ConcurrentDictionary<uint, RpKartAssign> RpKarts { get; } = new();
 
     public int ModeScore(int playerId) =>
         ModeScores.TryGetValue(playerId, out int score) ? score : 0;
@@ -351,19 +352,19 @@ public class GameRoom
     public SlotIdSet CloseSlotIds { get; set; } = new SlotIdSet();
     public ConcurrentDictionary<int, uint> TimeData { get; set; } = new();
     public ConcurrentDictionary<int, int> Ranking { get; set; } = new();
-    public ConcurrentDictionary<string, bool> Ready { get; set; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<uint, bool> Ready { get; set; } = new();
 
     /// <summary>发出 GrCommandStartPacket 的时刻（Environment.TickCount64），4 秒缓冲从这里开始算。</summary>
     public long StartPacketTicks;
 
     /// <summary>开局等待期：每个玩家的 UDP 心跳次数（只统计 UDP，收到 2 次即通过）。</summary>
-    public ConcurrentDictionary<string, int> Heartbeat { get; set; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<uint, int> Heartbeat { get; set; } = new();
 
     /// <summary>
     /// 各客户端 GameControlPacket(state=0) 的原始载荷（不含包 ID）。
     /// 官方 state=1 就是把它回声回去：前 4 字节改成 1、再 4 字节写 StartTicks，其余原样。
     /// </summary>
-    public ConcurrentDictionary<string, byte[]> StartControlTemplate { get; set; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<uint, byte[]> StartControlTemplate { get; set; } = new();
 
     /// <summary>开局等待期：置 true 后，客户端任意包都算“已就绪/存活”。</summary>
     public volatile bool ReadinessCollect;
@@ -675,6 +676,7 @@ public class GameRoom
             ID = id,
             SlotId = slot,
             Nickname = nickname,
+            UserNo = client.UserNo,
             PlayerType = playerType,
             Team = team,
             Session = client
@@ -697,6 +699,7 @@ public class GameRoom
                         ID = FixedObIds[i],
                         SlotId = i,
                         Nickname = nickname,
+                        UserNo = client.UserNo,
                         PlayerType = 4,
                         Session = client
                     };
@@ -717,6 +720,7 @@ public class GameRoom
                         ID = id,
                         SlotId = i,
                         Nickname = nickname,
+                        UserNo = client.UserNo,
                         PlayerType = playerType,
                         Team = team,
                         Session = client
@@ -739,6 +743,7 @@ public class GameRoom
                         ID = id,
                         SlotId = i,
                         Nickname = nickname,
+                        UserNo = client.UserNo,
                         PlayerType = playerType,
                         Team = team,
                         Session = client
@@ -761,6 +766,7 @@ public class GameRoom
                         ID = id,
                         SlotId = i,
                         Nickname = nickname,
+                        UserNo = client.UserNo,
                         PlayerType = playerType,
                         Team = team,
                         Session = client
@@ -788,17 +794,20 @@ public class GameRoom
     /// 旧实现按 pmap 分流查槽位：档案反序列化不完整（Rider 为空）、改名卡改名、
     /// 换观战身份时都会查不到人 → 删除失败 → 玩家永远留在房间里（残留玩家）。
     /// </summary>
-    public bool TryFindPlayer(string nickname, out byte slotId, out bool observer)
+    public bool TryFindPlayer(string nickname, out byte slotId, out bool observer) =>
+        TryFindPlayer(PlayerIdentity.FindCurrent(nickname), out slotId, out observer);
+
+    internal bool TryFindPlayer(uint userNo, out byte slotId, out bool observer, SessionGroup session = null)
     {
         slotId = 255;
         observer = false;
-        if (string.IsNullOrEmpty(nickname))
+        if (userNo == 0)
         {
             return false;
         }
         for (byte i = 0; i < _slots.Length; i++)
         {
-            if (_slots[i] is Player p && p.Nickname == nickname)
+            if (_slots[i] is Player p && p.UserNo == userNo && (session == null || ReferenceEquals(p.Session, session)))
             {
                 slotId = i;
                 return true;
@@ -806,7 +815,7 @@ public class GameRoom
         }
         for (byte i = 0; i < ObIDs.Length; i++)
         {
-            if (ObIDs[i] is Player p && p.Nickname == nickname)
+            if (ObIDs[i] is Player p && p.UserNo == userNo && (session == null || ReferenceEquals(p.Session, session)))
             {
                 slotId = i;
                 observer = true;
@@ -866,7 +875,7 @@ public class GameRoom
     }
 
     /// <summary>删除真人占用的槽位（observer=true 时删观战位），必要时转移房主。</summary>
-    private bool RemovePlayerAt(byte slotId, bool observer)
+    internal bool RemovePlayerAt(byte slotId, bool observer)
     {
         RoomMember[] arr = observer ? ObIDs : _slots;
         if (arr[slotId] is not Player player)
@@ -1103,6 +1112,7 @@ public abstract class RoomMember
 public class Player : RoomMember
 {
     public int ID { get; set; }
+    internal uint UserNo { get; init; }
     public string Nickname { get; set; } // 玩家昵称
     public int PlayerType { get; set; } // 玩家类型
     public byte Team { get; set; }

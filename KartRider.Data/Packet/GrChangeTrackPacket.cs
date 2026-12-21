@@ -32,7 +32,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             var room = RoomManager.GetRoom(roomId);
             if (room == null)
             {
@@ -53,7 +53,7 @@ namespace KartRider.Packet
             {
                 if (room.FavoriteTracks != null)
                 {
-                    if (RoomManager.GetPlayer(roomId, Parent.Client.Nickname) is Player player)
+                    if (RoomManager.GetPlayer(roomId, Parent.UserNo) is Player player)
                         GrRiderTalkPacket.SendPrivateLines(Parent, player.ID, FavoriteRoomTracks.ManualTrackLocked);
                     GrSlotDataPacket(roomId);
                     return true;

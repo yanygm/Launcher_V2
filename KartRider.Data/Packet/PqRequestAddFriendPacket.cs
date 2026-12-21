@@ -30,15 +30,15 @@ namespace KartRider.Packet
             uint UserID = inPacket.ReadUInt();
             string UserName = ClientManager.GetNickname(UserID);
             if (string.IsNullOrEmpty(UserName)) return true;
-            var pConfig = ProfileService.GetProfileConfig(UserName);
-            IPEndPoint client = ClientManager.ClientToIPEndPoint(pConfig.Rider.ClientId);
+            var pConfig = ProfileService.GetProfileConfig(UserID);
+            IPEndPoint client = ClientManager.ClientToIPEndPoint(pConfig?.Rider?.ClientId);
             using (OutPacket outPacket = new OutPacket("PrRequestAddFriendPacket"))
             {
                 outPacket.WriteHexString("00 44 77 3D");
                 outPacket.WriteBytes(new byte[28]);
                 outPacket.WriteUInt(UserID);
                 outPacket.WriteString(UserName);
-                outPacket.WriteEndPoint(new IPEndPoint(client.Address, pConfig.Rider.P2pPort));
+                outPacket.WriteEndPoint(new IPEndPoint(client?.Address ?? IPAddress.Any, pConfig?.Rider?.P2pPort ?? 0));
                 outPacket.WriteInt(0);
                 session.Client.Send(outPacket);
             }

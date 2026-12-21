@@ -83,10 +83,10 @@ namespace KartRider.Packet
                 }
             }
             ProfileService.Save(session.Client.Nickname, riderItemConfig);
-            int roomId = RoomManager.TryGetRoomId(session.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(session.UserNo);
             if (roomId != -1)
             {
-                Player player = RoomManager.GetPlayer(roomId, session.Client.Nickname);
+                Player player = RoomManager.GetPlayer(roomId, session.UserNo);
                 if (player != null)
                 {
                     using (OutPacket outPacket = new OutPacket("GrSlotItemOnPacket"))

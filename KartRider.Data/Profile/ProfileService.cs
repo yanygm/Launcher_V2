@@ -25,14 +25,33 @@ namespace Profile
             public bool LoadedFromDisk;
         }
 
-        private static readonly ConcurrentDictionary<string, Entry> Cache =
-            new ConcurrentDictionary<string, Entry>(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<uint, Entry> Cache = new();
+        // 仅用于尚未分配固定号的旧档案和本地配置初始化；分配完成后移入 ID 缓存。
+        private static readonly ConcurrentDictionary<string, Entry> PendingProfiles = new(StringComparer.Ordinal);
 
         private static readonly object SettingsLock = new object();
 
         public static Setting SettingConfig { get; set; } = new Setting();
 
-        public static int CachedProfiles => Cache.Count;
+        public static int CachedProfiles => Cache.Count + PendingProfiles.Count;
+
+        internal static ProfileConfig GetProfileConfig(uint userNo)
+        {
+            lock (QuestProgress.ProgressLock)
+            {
+                string nickname = PlayerIdentity.FindName(userNo);
+                return nickname == null ? null : GetEntry(nickname, userNo).Config;
+            }
+        }
+
+        internal static bool Save(uint userNo, ProfileConfig config)
+        {
+            lock (QuestProgress.ProgressLock)
+            {
+                string nickname = PlayerIdentity.FindName(userNo);
+                return nickname != null && config != null && config.UserNo == userNo && TrySave(nickname, config);
+            }
+        }
 
         public static ProfileConfig GetProfileConfig(string Nickname)
         {
@@ -42,14 +61,18 @@ namespace Profile
                 return new ProfileConfig();
             }
 
-            if (Cache.TryGetValue(Nickname, out Entry cached))
+            return GetEntry(Nickname, PlayerIdentity.FindCurrent(Nickname)).Config;
+        }
+
+        private static Entry GetEntry(string nickname, uint userNo)
+        {
+            if (userNo != 0 && Cache.TryGetValue(userNo, out Entry cached))
             {
                 Metrics.Inc(ref Metrics.ProfileCacheHits);
-                return cached.Config;
+                return cached;
             }
-
-            Entry entry = Cache.GetOrAdd(Nickname, key => LoadEntry(key));
-            return entry.Config;
+            return userNo == 0 ? PendingProfiles.GetOrAdd(nickname, LoadEntry)
+                : Cache.GetOrAdd(userNo, _ => LoadEntry(nickname));
         }
 
         private static Entry LoadEntry(string nickname)
@@ -148,26 +171,59 @@ namespace Profile
             TrySave(Nickname, config);
         }
 
-        internal static bool TrySave(string Nickname, ProfileConfig config)
+        /// <summary>余额与已处理的奖励编号同档写入，重试不会再次增加余额。</summary>
+        internal static bool TryPayQuestLucci(uint userNo, long rewardId, uint amount)
         {
-            Nickname = PlayerIdentity.ResolveNickname(Nickname);
-            if (string.IsNullOrEmpty(Nickname) || config == null)
+            string nickname = PlayerIdentity.FindName(userNo);
+            if (string.IsNullOrEmpty(nickname)) return false;
+            fileName file = FileName.Load(nickname);
+            Entry entry = GetEntry(nickname, userNo);
+            lock (entry)
             {
+                var config = entry.Config;
+                if (config?.Rider == null || config.UserNo != userNo) return false;
+                long previousId = config.LastQuestLucciRewardId;
+                if (previousId >= rewardId) return true;
+                uint previousBalance = config.Rider.Lucci;
+                config.Rider.Lucci = (uint)Math.Min(uint.MaxValue, (ulong)previousBalance + amount);
+                config.LastQuestLucciRewardId = rewardId;
+                if (SaveEntry(nickname, file, entry, allowCopyFallback: false)) return true;
+                config.Rider.Lucci = previousBalance;
+                config.LastQuestLucciRewardId = previousId;
                 return false;
             }
+        }
 
-            fileName file = FileName.Load(Nickname);
+        internal static bool TrySave(string Nickname, ProfileConfig config)
+        {
+            if (config == null) return false;
+            lock (QuestProgress.ProgressLock)
+            {
+                string owner = PlayerIdentity.IsPersistent(config.UserNo)
+                    ? PlayerIdentity.FindName(config.UserNo)
+                    : PlayerIdentity.ResolveNickname(Nickname);
+                return !string.IsNullOrEmpty(owner) && SaveByCurrentName(owner, config);
+            }
+        }
+
+        private static bool SaveByCurrentName(string nickname, ProfileConfig config)
+        {
+            fileName file = FileName.Load(nickname);
             if (file == null)
             {
                 return false;
             }
 
-            Entry entry = Cache.GetOrAdd(Nickname, LoadEntry);
+            uint userNo = PlayerIdentity.FindCurrent(nickname);
+            if (config.UserNo != 0 && config.UserNo != userNo) return false;
+            Entry entry = GetEntry(nickname, userNo);
             lock (entry)
             {
+                if (PlayerIdentity.IsPersistent(config.UserNo) && entry.Config.UserNo != config.UserNo)
+                    return false;
                 if (entry.Config.UserNo != 0) config.UserNo = entry.Config.UserNo;
                 entry.Config = config;
-                return SaveEntry(Nickname, file, entry, allowCopyFallback: true);
+                return SaveEntry(nickname, file, entry, allowCopyFallback: true);
             }
         }
 
@@ -201,19 +257,23 @@ namespace Profile
 
         internal static void EnsureUserNo(string nickname, uint userNo, bool replaceExisting = false)
         {
-            nickname = PlayerIdentity.ResolveNickname(nickname);
-            Entry entry = Cache.GetOrAdd(nickname, LoadEntry);
+            var file = FileName.Load(nickname);
+            if (!replaceExisting && Cache.ContainsKey(userNo)) return;
+            Entry entry = PendingProfiles.GetOrAdd(nickname, LoadEntry);
             lock (entry)
             {
-                if (entry.Config.UserNo == userNo) return;
                 uint previous = entry.Config.UserNo;
-                if (!replaceExisting && !PlayerIdentity.IsLegacyRecord(previous))
+                if (previous != userNo && !replaceExisting && !PlayerIdentity.IsLegacyRecord(previous))
                     throw new IOException($"玩家档案已有其他 ID：{nickname}");
 
                 entry.Config.UserNo = userNo;
-                if (SaveEntry(nickname, FileName.Load(nickname), entry, allowCopyFallback: false)) return;
-                entry.Config.UserNo = previous;
-                throw new IOException($"无法保存玩家 ID：{nickname}");
+                if (previous != userNo && !SaveEntry(nickname, file, entry, allowCopyFallback: false))
+                {
+                    entry.Config.UserNo = previous;
+                    throw new IOException($"无法保存玩家 ID：{nickname}");
+                }
+                Cache[userNo] = entry;
+                PendingProfiles.TryRemove(nickname, out _);
             }
         }
 
@@ -227,24 +287,13 @@ namespace Profile
             GetProfileConfig(Nickname);
         }
 
-        /// <summary>改名后迁移缓存键，避免旧昵称档案占用内存。</summary>
-        public static void OnNicknameChanged(string oldNickname, string newNickname)
-        {
-            if (string.IsNullOrEmpty(oldNickname) || string.IsNullOrEmpty(newNickname) || oldNickname == newNickname)
-            {
-                return;
-            }
-            if (Cache.TryRemove(oldNickname, out Entry entry))
-            {
-                Cache[newNickname] = entry;
-            }
-        }
-
         public static void Forget(string Nickname)
         {
             if (!string.IsNullOrEmpty(Nickname))
             {
-                Cache.TryRemove(Nickname, out _);
+                PendingProfiles.TryRemove(Nickname, out _);
+                uint userNo = PlayerIdentity.FindCurrent(Nickname);
+                if (userNo != 0) Cache.TryRemove(userNo, out _);
             }
         }
     }

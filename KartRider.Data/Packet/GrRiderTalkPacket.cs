@@ -141,7 +141,7 @@ namespace KartRider.Packet
             string value = iPacket.ReadString();
             // IDA: GrRiderTalkPacket = string + int
             if (iPacket.Available >= 4) iPacket.ReadInt();
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             if (roomId == -1)
             {
                 return true;
@@ -153,7 +153,7 @@ namespace KartRider.Packet
                 return true;
             }
 
-            var player = RoomManager.GetPlayer(roomId, Parent.Client.Nickname);
+            var player = RoomManager.GetPlayer(roomId, Parent.UserNo);
             if (player == null)
             {
                 Log.Info($"GetPlayer Failed, roomId = {roomId}, Parent.Client.Nickname = {Parent.Client.Nickname}");

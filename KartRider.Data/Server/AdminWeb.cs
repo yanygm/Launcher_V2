@@ -301,6 +301,7 @@ namespace KartRider
         {
             if (!IsSafeFile(name)) return Err(400, "文件名不合法");
             if (content == null) return Err(400, "内容为空");
+            uint userNo = PlayerIdentity.FindCurrent(nick);
             try
             {
                 if (name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
@@ -309,27 +310,35 @@ namespace KartRider
                 }
                 else
                 {
-                    using var _ = JsonDocument.Parse(content);
+                    using var document = JsonDocument.Parse(content);
+                    if (name.Equals("Launcher.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uint proposed = document.RootElement.TryGetProperty(nameof(ProfileConfig.UserNo), out var id)
+                            && id.TryGetUInt32(out var value) ? value : 0;
+                        if ((userNo != 0 && proposed != userNo) || (userNo == 0 && PlayerIdentity.IsPersistent(proposed)))
+                            return Err(400, "固定玩家 ID 不能手动变更");
+                    }
                 }
             }
             catch (Exception ex) { return Err(400, "格式错误：" + ex.Message); }
 
-            fileName files = GetPlayerFiles(nick);
-            if (files == null) return Err(404, "玩家目录不存在");
-            string path = ResolveSaveFile(files, name);
-            if (path == null) return Err(400, "文件名不合法");
-
-            if (File.Exists(path))
+            bool online;
+            lock (QuestProgress.ProgressLock)
             {
-                try { File.Copy(path, path + ".bak", true); } catch { }
+                fileName files = userNo == 0 ? GetPlayerFiles(nick) : FileName.Load(userNo);
+                if (files == null) return Err(404, "玩家目录不存在");
+                string path = ResolveSaveFile(files, name);
+                if (path == null) return Err(400, "文件名不合法");
+                if (userNo == 0 && PlayerIdentity.FindCurrent(nick) != 0)
+                    return Err(400, "玩家刚刚分配固定 ID，请重新读取存档");
+                if (File.Exists(path))
+                {
+                    try { File.Copy(path, path + ".bak", true); } catch { }
+                }
+                JsonHelper.WriteAllTextAtomic(path, content, allowCopyFallback: false);
+                online = ClientManager.GetParent(userNo) != null;
+                if (!online) ProfileService.Forget(PlayerIdentity.FindName(userNo) ?? nick);
             }
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(tmp, path);
-
-            bool online = ClientManager.GetParent(nick) != null;
-            if (!online) { try { ProfileService.Forget(nick); } catch { } }
             Log.Debug($"[AdminWeb] 写入存档 {nick}/{name}（{content.Length} 字节，在线={online}）");
             return Json(new { ok = true, online, note = online ? "已写入文件，玩家下次登录生效" : "已写入并刷新缓存" });
         }
@@ -337,11 +346,26 @@ namespace KartRider
         // ---------- 昵称封禁（保留旧功能） ----------
         public sealed class BanEntry
         {
+            public uint userNo { get; set; }
             public string nick { get; set; }
             public string ip { get; set; }
             public string reason { get; set; }
             public ushort banType { get; set; }
             public string time { get; set; }
+        }
+
+        private static bool IsPlayerBan(BanEntry entry, uint userNo, string nickname) =>
+            userNo != 0 && (entry.userNo != 0 ? entry.userNo == userNo : string.Equals(entry.nick, nickname, StringComparison.Ordinal));
+
+        internal static void PreparePlayerRename(uint userNo, string oldNickname)
+        {
+            lock (BanLock)
+            {
+                var bans = ReadBans();
+                var pending = bans.Where(ban => ban.userNo == 0 && IsPlayerBan(ban, userNo, oldNickname)).ToArray();
+                foreach (var ban in pending) ban.userNo = userNo;
+                if (pending.Length > 0) WriteBans(bans);
+            }
         }
 
         private static List<BanEntry> ReadBans()
@@ -361,25 +385,27 @@ namespace KartRider
         {
             lock (BanLock)
             {
-                string tmp = BanFile + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(bans, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
-                if (File.Exists(BanFile)) File.Delete(BanFile);
-                File.Move(tmp, BanFile);
+                JsonHelper.WriteAllTextAtomic(BanFile, JsonHelper.Serialize(bans), allowCopyFallback: false);
             }
         }
 
         private static Result AddBan(string nick, string reason, string type)
         {
             if (string.IsNullOrWhiteSpace(nick)) return Err(400, "缺少昵称");
+            uint userNo = PlayerIdentity.FindCurrent(nick);
+            if (userNo == 0) return Err(404, "玩家不存在");
             ushort banType = (!string.IsNullOrEmpty(type) && type == "5") ? (ushort)5 : (ushort)2;
-            var bans = ReadBans();
-            bans.RemoveAll(b => string.Equals(b.nick, nick, StringComparison.OrdinalIgnoreCase));
-            bans.Add(new BanEntry { nick = nick, ip = GetIp(nick), reason = reason ?? "", banType = banType, time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") });
-            WriteBans(bans);
+            lock (BanLock)
+            {
+                var bans = ReadBans();
+                bans.RemoveAll(b => IsPlayerBan(b, userNo, nick));
+                bans.Add(new BanEntry { userNo = userNo, nick = nick, ip = GetIp(nick), reason = reason ?? "", banType = banType, time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") });
+                WriteBans(bans);
+            }
             try
             {
-                var cfg = ProfileService.GetProfileConfig(nick);
-                if (cfg?.Rider != null) { cfg.Rider.BanType = banType; ProfileService.Save(nick, cfg); }
+                var cfg = ProfileService.GetProfileConfig(userNo);
+                if (cfg?.Rider != null) { cfg.Rider.BanType = banType; ProfileService.Save(userNo, cfg); }
             }
             catch (Exception ex) { Log.Warn($"[AdminWeb] 封禁写档失败 {nick}: {ex.Message}"); }
             Log.Debug($"[AdminWeb] 昵称封禁 {nick}（type={banType}）");
@@ -389,13 +415,17 @@ namespace KartRider
         private static Result RemoveBan(string nick)
         {
             if (string.IsNullOrWhiteSpace(nick)) return Err(400, "缺少昵称");
-            var bans = ReadBans();
-            bans.RemoveAll(b => string.Equals(b.nick, nick, StringComparison.OrdinalIgnoreCase));
-            WriteBans(bans);
+            uint userNo = PlayerIdentity.FindCurrent(nick);
+            lock (BanLock)
+            {
+                var bans = ReadBans();
+                bans.RemoveAll(b => IsPlayerBan(b, userNo, nick) || (b.userNo == 0 && b.nick == nick));
+                WriteBans(bans);
+            }
             try
             {
-                var cfg = ProfileService.GetProfileConfig(nick);
-                if (cfg?.Rider != null && cfg.Rider.BanType != 0) { cfg.Rider.BanType = 0; ProfileService.Save(nick, cfg); }
+                var cfg = ProfileService.GetProfileConfig(userNo);
+                if (cfg?.Rider != null && cfg.Rider.BanType != 0) { cfg.Rider.BanType = 0; ProfileService.Save(userNo, cfg); }
             }
             catch { }
             Log.Debug($"[AdminWeb] 解除昵称封禁 {nick}");
@@ -404,7 +434,8 @@ namespace KartRider
 
         private static ushort GetBanType(string nick)
         {
-            var hit = ReadBans().FirstOrDefault(b => string.Equals(b.nick, nick, StringComparison.OrdinalIgnoreCase));
+            uint userNo = PlayerIdentity.FindCurrent(nick);
+            var hit = ReadBans().FirstOrDefault(b => IsPlayerBan(b, userNo, nick));
             return hit == null ? (ushort)0 : hit.banType;
         }
 
@@ -415,13 +446,14 @@ namespace KartRider
         /// 昵称封禁属于持久封禁，照旧写入档案。
         /// 未命中活动封禁时，顺手把旧版本残留的 BanType=5 清掉（自愈）。
         /// </summary>
-        public static ushort GetLoginBanType(string nick, string ip, out bool banned)
+        public static ushort GetLoginBanType(uint userNo, string ip, out bool banned)
         {
             banned = false;
-            if (string.IsNullOrEmpty(nick)) return 0;
+            string nick = PlayerIdentity.FindName(userNo);
+            if (nick == null) return 0;
 
             ip = AdminHistory.SplitIp(ip);
-            var cfg = ProfileService.GetProfileConfig(nick);
+            var cfg = ProfileService.GetProfileConfig(userNo);
 
             if (AdminHistory.IsIpBanned(ip))
             {
@@ -431,7 +463,7 @@ namespace KartRider
             }
 
             var hit = ReadBans().FirstOrDefault(b =>
-                string.Equals(b.nick, nick, StringComparison.OrdinalIgnoreCase)
+                IsPlayerBan(b, userNo, nick)
                 || (b.banType == 5 && !string.IsNullOrEmpty(b.ip) && b.ip == ip));
             if (hit != null)
             {
@@ -441,7 +473,7 @@ namespace KartRider
                     if (cfg?.Rider != null && cfg.Rider.BanType != hit.banType)
                     {
                         cfg.Rider.BanType = hit.banType;
-                        ProfileService.Save(nick, cfg);
+                        ProfileService.Save(userNo, cfg);
                     }
                 }
                 catch { }
@@ -454,7 +486,7 @@ namespace KartRider
             if (current == 5 && cfg?.Rider != null)
             {
                 cfg.Rider.BanType = 0;
-                try { ProfileService.Save(nick, cfg); } catch { }
+                try { ProfileService.Save(userNo, cfg); } catch { }
                 return 0;
             }
             return current;
@@ -464,16 +496,17 @@ namespace KartRider
         private static Result GrantCurrency(string nick, string rp, string lucci, string koin, string cash, string tccash)
         {
             if (string.IsNullOrWhiteSpace(nick)) return Err(400, "缺少昵称");
+            uint userNo = PlayerIdentity.FindCurrent(nick);
             try
             {
-                var cfg = ProfileService.GetProfileConfig(nick);
+                var cfg = ProfileService.GetProfileConfig(userNo);
                 if (cfg?.Rider == null) return Err(404, "玩家不存在");
                 if (uint.TryParse(rp, out uint v1)) cfg.Rider.RP = v1;
                 if (uint.TryParse(lucci, out uint v2)) cfg.Rider.Lucci = v2;
                 if (uint.TryParse(koin, out uint v3)) cfg.Rider.Koin = v3;
                 if (uint.TryParse(cash, out uint v4)) cfg.Rider.Cash = v4;
                 if (uint.TryParse(tccash, out uint v5)) cfg.Rider.TcCash = v5;
-                ProfileService.Save(nick, cfg);
+                if (!ProfileService.Save(userNo, cfg)) return Err(500, "玩家档案保存失败");
                 Log.Debug($"[AdminWeb] 发放货币 {nick}: RP={cfg.Rider.RP} Lucci={cfg.Rider.Lucci} Koin={cfg.Rider.Koin} Cash={cfg.Rider.Cash} TcCash={cfg.Rider.TcCash}");
                 return Json(new { ok = true, rp = cfg.Rider.RP, lucci = cfg.Rider.Lucci, koin = cfg.Rider.Koin, cash = cfg.Rider.Cash, tccash = cfg.Rider.TcCash });
             }
@@ -484,12 +517,6 @@ namespace KartRider
         }
 
         // ---------- 发放道具/车辆（奖励箱） ----------
-        private static string RewardBoxPath(string nick)
-        {
-            fileName files = GetPlayerFiles(nick);
-            return files?.RewardBox_LoadFile;
-        }
-
         private static Result GrantRewardBox(string nick, string stock, string count, string type)
         {
             if (string.IsNullOrWhiteSpace(nick)) return Err(400, "缺少昵称");
@@ -497,29 +524,22 @@ namespace KartRider
             int cnt = int.TryParse(count, out int c) ? Math.Clamp(c, 1, 99) : 1;
             byte boxType = byte.TryParse(type, out byte bt) ? bt : (byte)0;
 
-            string dir = PlayerDir(nick);
-            if (dir == null || !Directory.Exists(dir)) return Err(404, "玩家目录不存在");
-
-            var list = new List<RewardBox>();
-            string path = RewardBoxPath(nick);
-            if (File.Exists(path))
+            uint userNo = PlayerIdentity.FindCurrent(nick);
+            lock (QuestProgress.ProgressLock)
             {
-                try { list = JsonHelper.DeserializeNoBom<List<RewardBox>>(path) ?? new List<RewardBox>(); }
-                catch { list = new List<RewardBox>(); }
-            }
+                string path = FileName.Load(userNo)?.RewardBox_LoadFile;
+                if (path == null) return Err(404, "玩家不存在");
 
-            long baseId = DateTime.Now.Ticks / 10;   // 微秒级，足够避免重复
-            for (int i = 0; i < cnt; i++)
-            {
-                list.Add(new RewardBox { ID = baseId + i, Type = boxType, stockId = stockId });
-            }
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonHelper.Serialize(list), new UTF8Encoding(false));
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(tmp, path);
+                var list = File.Exists(path) ? JsonHelper.DeserializeNoBom<List<RewardBox>>(path) : new List<RewardBox>();
+                if (list == null) return Err(500, "奖励箱存档读取失败");
+                long baseId = Math.Max(DateTime.Now.Ticks / 10, list.Select(reward => reward.ID).DefaultIfEmpty().Max() + 1);
+                for (int i = 0; i < cnt; i++)
+                    list.Add(new RewardBox { ID = baseId + i, Type = boxType, stockId = stockId });
+                JsonHelper.WriteAllTextAtomic(path, JsonHelper.Serialize(list), allowCopyFallback: false);
 
-            Log.Debug($"[AdminWeb] 发放奖励箱 {nick}：stockId={stockId} x{cnt}（type={boxType}），当前 {list.Count} 条");
-            return Json(new { ok = true, total = list.Count, note = "已放入奖励箱，玩家进游戏到「奖励箱」领取（在线玩家需重新进入大厅/重登）" });
+                Log.Debug($"[AdminWeb] 发放奖励箱 {userNo}：stockId={stockId} x{cnt}（type={boxType}），当前 {list.Count} 条");
+                return Json(new { ok = true, total = list.Count, note = "已放入奖励箱，玩家进游戏到「奖励箱」领取（在线玩家需重新进入大厅/重登）" });
+            }
         }
 
         private static Result LookupStock(string id)

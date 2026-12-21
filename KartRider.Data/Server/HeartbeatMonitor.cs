@@ -72,14 +72,11 @@ namespace KartRider
         /// 会话不存在、已标记断开、或 TCP/UDP 双通道近期均无活动时视为假死。
         /// 任一通道近期有活动即认为存活。
         /// </summary>
-        public static bool IsPlayerAlive(string nickname)
-        {
-            if (string.IsNullOrEmpty(nickname))
-            {
-                return false;
-            }
+    public static bool IsPlayerAlive(string nickname) => IsPlayerAlive(Profile.PlayerIdentity.FindCurrent(nickname));
 
-            SessionGroup group = ClientManager.GetParent(nickname);
+    internal static bool IsPlayerAlive(uint userNo)
+        {
+        SessionGroup group = ClientManager.GetParent(userNo);
             Session session = group?.Client;
             if (session == null)
             {
@@ -92,7 +89,7 @@ namespace KartRider
 
             long now = Environment.TickCount64;
             long tcpIdle = now - session.LastReceiveTime;
-            long udpIdle = UdpServer.GetUdpIdle(nickname, now);
+        long udpIdle = UdpServer.GetUdpIdle(userNo, now);
             // 任一通道近期有活动即视为存活（存活的房间内玩家会持续上报 UDP 时间同步）
             return tcpIdle < QuickGhostIdleMs || udpIdle < QuickGhostIdleMs;
         }
@@ -122,6 +119,8 @@ namespace KartRider
                     }
 
                     string nickname = session.Nickname;
+                    if (!string.IsNullOrEmpty(nickname))
+                        OnlineTimeEvent.Tick(group);
                     long idle = now - session.LastReceiveTime;
                     int timeoutMs;
 

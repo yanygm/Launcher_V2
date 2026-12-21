@@ -111,9 +111,9 @@ namespace KartRider.Packet
                 Room.Lock = true;
             }
             Room.LockPwd = Password;
-            if (StartTimeAttack.ContainsKey(Parent.Client.Nickname))
+            if (StartTimeAttack.ContainsKey(Parent.UserNo))
             {
-                Room.SpeedType = StartTimeAttack[Parent.Client.Nickname];
+                Room.SpeedType = StartTimeAttack[Parent.UserNo];
             }
             else
             {
@@ -333,7 +333,7 @@ namespace KartRider.Packet
                     ChCreateRoomFailReply(Parent, Room, rawGameType);
                     return true;
                 }
-                Player player = RoomManager.GetPlayer(RoomId, Parent.Client.Nickname);
+                Player player = RoomManager.GetPlayer(RoomId, Parent.UserNo);
                 if (player == null)
                 {
                     Log.Info($"GetPlayer Failed");
@@ -364,7 +364,7 @@ namespace KartRider.Packet
                     ChCreateRoomFailReply(Parent, Room, rawGameType);
                     return true;
                 }
-                Player player = RoomManager.GetPlayer(RoomId, Parent.Client.Nickname);
+                Player player = RoomManager.GetPlayer(RoomId, Parent.UserNo);
                 if (player == null)
                 {
                     Log.Info($"GetPlayer Failed");

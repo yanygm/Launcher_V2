@@ -32,7 +32,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(Parent.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(Parent.UserNo);
             if (roomId == -1)
             {
                 return true;
@@ -49,7 +49,7 @@ namespace KartRider.Packet
             uint slotId2 = iPacket.ReadUInt();
             using (OutPacket oPacket = new OutPacket("GrReplyClosePacket"))
             {
-                oPacket.WriteUInt(ClientManager.GetUserNO(Parent.Client.Nickname));
+                 oPacket.WriteUInt(Parent.UserNo);
                 if (room.IsTeamMode)
                 {
                     if (unk1 < 8 && slotId1 < 8 && unk2 < 8 && slotId2 < 8 && type == 1 && !room.CloseSlotIds.Contains((byte)slotId1) && !room.CloseSlotIds.Contains((byte)slotId2))

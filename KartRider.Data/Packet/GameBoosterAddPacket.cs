@@ -17,7 +17,7 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket iPacket)
         {
-            int roomId = RoomManager.TryGetRoomId(session.Client.Nickname);
+            int roomId = RoomManager.TryGetRoomId(session.UserNo);
             Log.Debug($"[Booster] {session.Client.Nickname} 触发团队加速（房间 {roomId}）");
             return true;
         }

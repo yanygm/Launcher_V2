@@ -139,10 +139,11 @@ namespace KartRider
             }
         }
 
-        public static void OnLogin(string nick, string ip)
+        public static void OnLogin(string nick, string ip) => OnLogin(PlayerIdentity.FindCurrent(nick), nick, ip);
+
+        internal static void OnLogin(uint userNo, string nick, string ip)
         {
-            if (string.IsNullOrEmpty(nick)) return;
-            uint userNo = ClientManager.GetUserNO(nick);
+            if (userNo == 0 || string.IsNullOrEmpty(nick)) return;
             lock (Gate)
             {
                 var rec = GetPlayerRecord(userNo, nick, create: true);
@@ -162,10 +163,11 @@ namespace KartRider
             }
         }
 
-        public static void OnLogout(string nick)
+        public static void OnLogout(string nick) => OnLogout(PlayerIdentity.FindCurrent(nick));
+
+        internal static void OnLogout(uint userNo)
         {
-            if (string.IsNullOrEmpty(nick)) return;
-            uint userNo = PlayerIdentity.Find(nick);
+            string nick = PlayerIdentity.FindName(userNo);
             if (userNo == 0) return;
             lock (Gate)
             {
