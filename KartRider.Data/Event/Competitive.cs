@@ -3,16 +3,22 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Xml.Linq;
 using KartRider;
 using KartRider.Common.Utilities;
 using Profile;
 using KartRider.Logging;
+using KartRider.IO.Packet;
 
 namespace KartRider
 {
     public class CompetitiveData
     {
+        public string Season { get; set; }
+        public int Week { get; set; }
+        public DateTime FinishDate { get; set; }
+        public int DailyFinishes { get; set; }
         public uint Track { get; set; }
         public ushort Kart { get; set; }
         public uint Time { get; set; }
@@ -23,153 +29,247 @@ namespace KartRider
         public uint Point { get; set; }
     }
 
-    public class CompetitiveDataManager
+    internal static class CompetitiveRanking
     {
-        // 保存数据，如果Track重复则比较Time，Time小则替换
-        public void SaveData(string Nickname, CompetitiveData data)
+        private static readonly object Gate = new();
+
+        internal const int VisibleRanks = 100;
+        internal sealed record Season(string Key, string Chapter, string Number, DateTime Start, DateTime End,
+            byte Speed, uint JoinBonus, Dictionary<int, uint[]> Tracks);
+        internal sealed record Attempt(string Season, int Week, uint Track, byte Speed, byte GameType, ushort Kart)
         {
-            if (data == null)
-                throw new ArgumentNullException(nameof(data));
+            public uint Time { get; set; }
+            public (short Booster, short Crash)? DrivingStats { get; set; }
+        }
+        internal sealed record Standing(uint UserNo, string Nickname, int Rank, uint Point, byte Grade, float Percent);
+        internal sealed record Reward(string Key, uint[] Stocks, ushort Emblem);
 
-            if (!FileName.FileNames.ContainsKey(Nickname))
+        private static IEnumerable<Season> Seasons()
+        {
+            var root = TimeAttack.timeAttackCompetitive.Root;
+            if (!byte.TryParse((string)root?.Attribute("gameSpeed"), out byte speed)) yield break;
+            foreach (var node in root.Elements("Competitive"))
             {
-                FileName.Load(Nickname);
-            }
-            var filename = FileName.FileNames[Nickname];
-            var CompetitiveList = new List<CompetitiveData>();
-            if (File.Exists(filename.Competitive_LoadFile))
-            {
-                CompetitiveList = JsonHelper.DeserializeNoBom<List<CompetitiveData>>(filename.Competitive_LoadFile);
-            }
-
-            // 查找是否存在相同的Track
-            var existingData = CompetitiveList.FirstOrDefault(Competitive => Competitive.Track == data.Track);
-            if (existingData != null)
-            {
-                // 存在相同Track，比较Time
-                if (data.Time < existingData.Time)
+                string[] dates = ((string)node.Attribute("openPeriod"))?.Split('~', StringSplitOptions.TrimEntries);
+                const string format = "yyyy-M-d'T'HH:mm:ss";
+                if (dates?.Length != 2
+                    || !DateTime.TryParseExact(dates[0], format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
+                    || !DateTime.TryParseExact(dates[1], format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var end)
+                    || end < start)
+                    continue;
+                var tracks = new Dictionary<int, uint[]>();
+                foreach (var set in node.Descendants("Set"))
                 {
-                    // Time更小，替换数据
-                    existingData.Track = data.Track;
-                    existingData.Kart = data.Kart;
-                    existingData.Time = data.Time;
-                    existingData.Booster = data.Booster;
-                    existingData.BoosterPoint = data.BoosterPoint;
-                    existingData.Crash = data.Crash;
-                    existingData.CrashPoint = data.CrashPoint;
-                    existingData.Point = data.Point;
+                    if (!int.TryParse((string)set.Attribute("setId"), out int week) || week <= 0) continue;
+                    tracks.TryAdd(week, set.Elements("slot").Select(slot => (string)slot.Attribute("trackId"))
+                        .Where(id => !string.IsNullOrWhiteSpace(id))
+                        .Select(id => Adler32Helper.GenerateAdler32_UNICODE(id, 0)).Distinct().ToArray());
                 }
+                string chapter = (string)node.Attribute("chapterId");
+                string number = (string)node.Attribute("seasonId");
+                string key = FormattableString.Invariant($"{chapter}:{number}:{start:yyyyMMddHHmmss}:{end:yyyyMMddHHmmss}");
+                uint.TryParse((string)node.Attribute("joinBonus"), out uint joinBonus);
+                yield return new Season(key, chapter, number, start, end, speed, joinBonus, tracks);
             }
-            else
-            {
-                // 不存在相同Track，添加新数据
-                CompetitiveList.Add(data);
-            }
-            // 保存更新后的列表
-            File.WriteAllText(filename.Competitive_LoadFile, JsonHelper.Serialize(CompetitiveList));
         }
 
-        // 读取所有数据
-        public List<CompetitiveData> LoadAllData(string Nickname)
-        {
-            if (!FileName.FileNames.ContainsKey(Nickname))
-            {
-                FileName.Load(Nickname);
-            }
-            var filename = FileName.FileNames[Nickname];
-            if (!File.Exists(filename.Competitive_LoadFile))
-                return new List<CompetitiveData>();
+        internal static Season Current(DateTime now) => Seasons()
+            .FirstOrDefault(season => now >= season.Start && now - season.End < TimeSpan.FromSeconds(1));
 
-            return JsonHelper.DeserializeNoBom<List<CompetitiveData>>(filename.Competitive_LoadFile);
+        internal static int Week(Season season, DateTime now) =>
+            1 + (int)(now - season.Start).TotalDays / 7;
+
+        internal static Attempt Start(DateTime now, uint track, byte speed, byte gameType, ushort kart)
+        {
+            var season = Current(now);
+            if (season == null || season.Speed != speed || gameType != 0) return null;
+            int week = Week(season, now);
+            return season.Tracks.TryGetValue(week, out var tracks) && tracks.Contains(track)
+                ? new Attempt(season.Key, week, track, speed, gameType, kart) : null;
         }
-    }
 
-    public class TrackIdExtractor
-    {
-        public List<string> GetCurrentWeekTrackIds(XDocument doc)
+        private static List<CompetitiveData> Load(string path) => File.Exists(path)
+            ? JsonHelper.DeserializeNoBom<List<CompetitiveData>>(path) : new List<CompetitiveData>();
+
+        internal static void Submit(SessionGroup session)
         {
+            if (session.CompetitiveAttempt is not { Time: > 0, DrivingStats: { } stats } attempt) return;
+            Season season;
+            lock (Gate)
+            {
+                var now = DateTime.Now;
+                season = Current(now);
+                if (season?.Key != attempt.Season || Week(season, now) != attempt.Week)
+                {
+                    session.CompetitiveAttempt = null;
+                    return;
+                }
+                if (!Record(session.UserNo, attempt, attempt.Time, stats.Booster, stats.Crash)) return;
+                session.CompetitiveAttempt = null;
+            }
+            SendSlots(session, season, attempt.Week);
+        }
+
+        private static bool Record(uint userNo, Attempt attempt, uint time, short booster, short crash)
+        {
+            if (!GameModes.IsValidFinishTime(time) || booster < 0 || crash < 0) return false;
+            var score = new CompleteTrackScoreCalculator().CalculateTrackScoreDetails(
+                attempt.Track, time, booster, crash, TimeAttack.GetTrackDictionary());
+            if (score == null) return false;
+
             try
             {
-                DateTime now = DateTime.Now; // 获取当前时间
-
-                // 查找当前时间处于其开放周期内的Competitive节点
-                var currentCompetitive = doc.Descendants("Competitive")
-                    .FirstOrDefault(competitive =>
-                        IsTimeInPeriod(now, competitive.Attribute("openPeriod").Value));
-
-                if (currentCompetitive == null)
+                string path = FileName.Load(userNo)?.Competitive_LoadFile;
+                if (path == null) return false;
+                var records = Load(path);
+                if (records == null) return false; // 保留无法读取的原档
+                int index = records.FindIndex(row => row?.Season == attempt.Season
+                    && row.Week == attempt.Week && row.Track == attempt.Track);
+                var old = index < 0 ? null : records[index];
+                var best = old != null && (old.Point > score.TotalScore
+                    || (old.Point == score.TotalScore && old.Time <= time)) ? old : new CompetitiveData
                 {
-                    Log.Info($"未找到当前时间所在的Competitive周期");
-                    return new List<string>();
-                }
-
-                // 解析当前Competitive的开始时间
-                string openPeriod = currentCompetitive.Attribute("openPeriod").Value;
-                DateTime startTime = ParsePeriodStart(openPeriod);
-
-                // 计算当前时间属于第几周（1-4）
-                int weekNumber = CalculateWeekNumber(startTime, now);
-
-                // 查找对应的Set节点
-                var targetSet = currentCompetitive.Descendants("Set")
-                    .FirstOrDefault(set =>
-                        set.Attribute("setId").Value == weekNumber.ToString());
-
-                if (targetSet == null)
-                {
-                    Log.Info($"未找到setId为{weekNumber}的Set节点");
-                    return new List<string>();
-                }
-
-                // 提取该Set下的所有trackId
-                var trackIds = targetSet.Descendants("slot")
-                    .Select(slot => slot.Attribute("trackId").Value)
-                    .ToList();
-
-                return trackIds;
+                    Season = attempt.Season, Week = attempt.Week, Track = attempt.Track, Kart = attempt.Kart,
+                    Time = time, Booster = booster, BoosterPoint = score.BoostScore, Crash = crash,
+                    CrashPoint = score.CrashScore, Point = score.TotalScore
+                };
+                var today = DateTime.Today;
+                best.DailyFinishes = old?.FinishDate == today ? Math.Min(old.DailyFinishes, int.MaxValue - 1) + 1 : 1;
+                best.FinishDate = today;
+                if (index < 0) records.Add(best);
+                else records[index] = best;
+                JsonHelper.WriteAllTextAtomic(path, JsonHelper.Serialize(records), allowCopyFallback: false);
+                Log.Info($"[竞争排位] {userNo} {attempt.Season} 第 {attempt.Week} 周 {attempt.Track:X8}：{time} ms，{score.TotalScore} 分");
+                return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
-                Log.Info($"处理过程中发生错误: {ex.Message}");
-                return new List<string>();
-            }
-        }
-
-        // 判断时间是否在周期内
-        private bool IsTimeInPeriod(DateTime time, string period)
-        {
-            string[] periodParts = period.Split('~');
-            if (periodParts.Length != 2)
+                Log.Warn($"[竞争排位] {userNo} 保存成绩失败：{ex.Message}");
                 return false;
-
-            if (DateTime.TryParseExact(periodParts[0], "yyyy-M-dTHH:mm:ss",
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime start) &&
-                DateTime.TryParseExact(periodParts[1], "yyyy-M-dTHH:mm:ss",
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime end))
-            {
-                return time >= start && time <= end;
             }
-
-            return false;
         }
 
-        // 解析周期开始时间
-        private DateTime ParsePeriodStart(string period)
+        internal static List<CompetitiveData> Records(uint userNo, Season season, int week = 0)
         {
-            string startPart = period.Split('~')[0];
-            return DateTime.ParseExact(startPart, "yyyy-M-dTHH:mm:ss",
-                CultureInfo.InvariantCulture, DateTimeStyles.None);
+            if (season == null) return new();
+            try
+            {
+                string path = FileName.Load(userNo)?.Competitive_LoadFile;
+                if (path != null && Load(path) is { } records)
+                    return records.Where(row => row?.Season == season.Key && (week == 0 || row.Week == week)
+                        && season.Tracks.TryGetValue(row.Week, out var tracks) && tracks.Contains(row.Track)
+                        && GameModes.IsValidFinishTime(row.Time)).ToList();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Log.Warn($"[竞争排位] {userNo} 读取成绩失败：{ex.Message}");
+            }
+            return new();
         }
 
-        // 计算当前时间属于第几周（1-4）
-        private int CalculateWeekNumber(DateTime startTime, DateTime currentTime)
+        internal static List<Standing> Standings(Season season, int week = 0)
         {
-            TimeSpan span = currentTime - startTime;
-            int totalDays = (int)span.TotalDays;
-            int weekNumber = (totalDays / 7) + 1;
+            if (season == null) return new();
+            var players = PlayerIdentity.GetPlayers();
+            lock (Gate)
+            {
+                var ranked = players.Select(player => (UserNo: player.Key, Nickname: player.Value,
+                        Weeks: Records(player.Key, season, week).GroupBy(row => row.Week)
+                            .Select(rows => (Rows: rows, Complete: season.Tracks[rows.Key].All(track => rows.Any(row => row.Track == track))))
+                            .Where(entry => week != 0 || entry.Complete).ToArray()))
+                    .Where(player => player.Weeks.Length > 0)
+                    .Select(player => (player.UserNo, player.Nickname,
+                        Points: player.Weeks.Sum(entry => entry.Rows.Sum(row => (long)row.Point) + (entry.Complete ? season.JoinBonus : 0)),
+                        Time: player.Weeks.Sum(entry => entry.Rows.Sum(row => (long)row.Time))))
+                    .OrderByDescending(player => player.Points).ThenBy(player => player.Time)
+                    .ThenBy(player => player.UserNo).ToList();
+                var grades = TimeAttack.timeAttackCompetitiveData.Descendants("grade")
+                    .Select(row => (Rank: (int?)row.Attribute("rank"), Percent: (int?)row.Attribute("percent"),
+                        Grade: (int?)row.Attribute("grade"))).ToArray();
+                return ranked.Select((player, index) =>
+                {
+                    int rank = index + 1;
+                    int grade = grades.FirstOrDefault(row => row.Rank >= rank
+                        || (row.Percent is int limit && rank * 10000L <= limit * (long)ranked.Count)).Grade ?? byte.MaxValue;
+                    return new Standing(player.UserNo, player.Nickname, rank, (uint)Math.Min(player.Points, uint.MaxValue),
+                        (byte)grade, rank * 100f / ranked.Count);
+                }).ToList();
+            }
+        }
 
-            // 确保周数在1-4范围内
-            return Math.Clamp(weekNumber, 1, 4);
+        internal static List<Standing> VisibleStandings(DateTime now, byte scope) =>
+            Current(now) is { } season
+                ? Standings(season, scope == 1 ? Week(season, now) : 0).Take(VisibleRanks).ToList()
+                : new();
+
+        internal static void WriteStanding(OutPacket packet, Standing player)
+        {
+            packet.WriteUInt(player?.Point ?? 0);
+            packet.WriteByte(player?.Grade ?? byte.MaxValue);
+            packet.WriteInt(player?.Rank ?? 0);
+            packet.WriteFloat(player?.Percent ?? 0);
+        }
+
+        internal static IEnumerable<Reward> ClosedRewards(uint userNo, DateTime now, HashSet<string> issued)
+        {
+            foreach (var season in Seasons().Where(season => season.Start < now))
+            {
+                var rewardSet = TimeAttack.timeAttackCompetitiveReward.Descendants("RewardListSet")
+                    .FirstOrDefault(row => (string)row.Attribute("chapterId") == season.Chapter
+                        && (string)row.Attribute("seasonId") == season.Number);
+                if (rewardSet == null) continue;
+                List<CompetitiveData> records;
+                lock (Gate) records = Records(userNo, season);
+                if (records.Count == 0) continue;
+                foreach (var list in rewardSet.Elements("RewardList"))
+                {
+                    string name = (string)list.Attribute("name");
+                    string key = $"{season.Key}:{name}";
+                    if (issued.Contains(key)) continue;
+                    int week = 0;
+                    DateTime ends = season.End.AddSeconds(1);
+                    if (name != "season")
+                    {
+                        if (name == null || !name.StartsWith("week", StringComparison.Ordinal)
+                            || !int.TryParse(name.AsSpan(4), out week) || !season.Tracks.ContainsKey(week)
+                            || !records.Any(row => row.Week == week))
+                            continue;
+                        ends = season.Start.AddDays(Math.Min(7.0 * week, (ends - season.Start).TotalDays));
+                    }
+                    if (now < ends || now - ends >= TimeSpan.FromDays(7)) continue;
+                    var player = Standings(season, week).Find(row => row.UserNo == userNo);
+                    if (player == null) continue;
+                    var reward = list.Elements("reward").FirstOrDefault(row => (int?)row.Attribute("grade") == player.Grade);
+                    if (reward == null) continue;
+                    uint[] stocks = ((string)reward.Attribute("stockId") ?? "").Split(',')
+                        .Select(id => uint.TryParse(id, out uint stock) ? stock : 0).Where(stock => stock > 0).ToArray();
+                    ushort.TryParse((string)reward.Attribute("emblemId"), out ushort emblem);
+                    if (stocks.Length > 0 || emblem != 0)
+                        yield return new Reward(key, stocks, emblem);
+                }
+            }
+        }
+
+        internal static void SendSlots(SessionGroup session, Season season, int week)
+        {
+            var records = Records(session.UserNo, season, week);
+            using var packet = new OutPacket("PrGetCompetitiveSlotInfo");
+            packet.WriteInt(records.Count);
+            foreach (var row in records)
+            {
+                packet.WriteUInt(row.Track);
+                packet.WriteUInt(row.Track);
+                packet.WriteUShort(row.Kart);
+                packet.WriteUInt(row.Time);
+                packet.WriteUInt(uint.MaxValue);
+                packet.WriteShort(row.Booster);
+                packet.WriteUInt(row.BoosterPoint);
+                packet.WriteShort(row.Crash);
+                packet.WriteUInt(row.CrashPoint);
+                packet.WriteUInt(row.Point);
+                packet.WriteInt(0);
+            }
+            session.Client.Send(packet);
         }
     }
 
@@ -292,40 +392,8 @@ namespace KartRider
         /// <returns>时间成绩得分</returns>
         private uint CalculateTimeScore(uint standardTime, uint actualTime)
         {
-            try
-            {
-                // 输出计算过程，方便调试
-                Log.Info($"\n时间得分计算过程:");
-                Log.Info($"标准时间: {standardTime}, 实际时间: {actualTime}");
-
-                // 计算偏差值
-                long deviation = (long)actualTime - standardTime; // 使用long避免溢出
-                Log.Info($"偏差值: {deviation}");
-
-                double score;
-                if (deviation < 0)
-                {
-                    // 实际时间更少，加分
-                    double bonus = Math.Abs(deviation) * 0.5;
-                    score = 10000 + bonus;
-                    Log.Info($"加分计算: 10000 + {Math.Abs(deviation)} × 0.5 = {10000} + {bonus} = {score}");
-                }
-                else
-                {
-                    // 实际时间更多，扣分
-                    double penalty = deviation * 0.2;
-                    score = 10000 - penalty;
-                    Log.Info($"扣分计算: 10000 - {deviation} × 0.2 = {10000} - {penalty} = {score}");
-                }
-
-                uint integerPart = (uint)score;
-                return integerPart;
-            }
-            catch (Exception ex)
-            {
-                Log.Info($"计算错误: {ex.Message}");
-                return 0; // 出错时返回0
-            }
+            long deviation = (long)actualTime - standardTime;
+            return (uint)Math.Max(0, 10000 - deviation * (deviation < 0 ? 0.5 : 0.2));
         }
     }
 

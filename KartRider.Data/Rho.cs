@@ -769,6 +769,11 @@ namespace KartRider
                                     TimeAttack.timeAttackCompetitiveData = XDocument.Load(stream);
                                 }
                             }
+                            if (fullName == $"zeta_/{regionCode}/content/timeAttack/timeAttackCompetitiveReward.xml")
+                            {
+                                using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(packFileInfo.GetData()));
+                                TimeAttack.timeAttackCompetitiveReward = XDocument.Load(stream);
+                            }
                             if (fullName == $"zeta_/{regionCode}/lottery/lottery.xml")
                             {
                                 Log.Debug(fullName);
@@ -1504,6 +1509,7 @@ namespace KartRider
                 $"zeta_/{region}/content/timeAttack/timeAttackMission.xml",
                 $"zeta_/{region}/content/timeAttack/timeAttackCompetitive.xml",
                 $"zeta_/{region}/content/timeAttack/timeAttackCompetitiveData.xml",
+                $"zeta_/{region}/content/timeAttack/timeAttackCompetitiveReward.xml",
                 $"zeta_/{region}/lottery/lottery.xml",
                 $"zeta_/{region}/shop/data/stock.kml",
                 $"zeta_/{region}/content/channel.xml",

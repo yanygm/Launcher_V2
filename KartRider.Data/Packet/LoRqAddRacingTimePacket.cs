@@ -54,34 +54,11 @@ namespace KartRider.Packet
                 outPacket.WriteInt(0);
                 session.Client.Send(outPacket);
             }
-            var manager = new CompetitiveDataManager();
-            Dictionary<uint, TrackData> TrackDictionary = TimeAttack.GetTrackDictionary();
-            CompleteTrackScoreCalculator calculator = new CompleteTrackScoreCalculator();
-            var scores = calculator.CalculateTrackScoreDetails(Track, racingTime.Rider.Time, Booster, Crash, TrackDictionary);
-            if (scores != null)
+            if (session.CompetitiveAttempt is { } attempt && attempt.Track == Track && attempt.Speed == SpeedType
+                && attempt.GameType == GameType && attempt.Kart == Kart && Booster >= 0 && Crash >= 0)
             {
-                var data = new CompetitiveData { Track = Track, Kart = Kart, Time = racingTime.Rider.Time, Booster = Booster, BoosterPoint = scores.BoostScore, Crash = Crash, CrashPoint = scores.CrashScore, Point = scores.TotalScore };
-                manager.SaveData(session.Client.Nickname, data);
-            }
-            using (OutPacket outPacket = new OutPacket("PrGetCompetitiveSlotInfo"))
-            {
-                var competitiveData = manager.LoadAllData(session.Client.Nickname);
-                outPacket.WriteInt(competitiveData.Count);
-                foreach (var competitive in competitiveData)
-                {
-                    outPacket.WriteUInt(competitive.Track);
-                    outPacket.WriteUInt(competitive.Track);
-                    outPacket.WriteUShort(competitive.Kart);
-                    outPacket.WriteUInt(competitive.Time);
-                    outPacket.WriteHexString("FF FF FF FF");
-                    outPacket.WriteShort(competitive.Booster);
-                    outPacket.WriteUInt(competitive.BoosterPoint);
-                    outPacket.WriteShort(competitive.Crash);
-                    outPacket.WriteUInt(competitive.CrashPoint);
-                    outPacket.WriteUInt(competitive.Point);
-                    outPacket.WriteInt(0);
-                }
-                session.Client.Send(outPacket);
+                attempt.DrivingStats ??= (Booster, Crash);
+                CompetitiveRanking.Submit(session);
             }
             return true;
         }

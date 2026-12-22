@@ -26,6 +26,8 @@ internal static class QuestProgress
         public Dictionary<string, List<MissionAttendance.Entry>> Attendance { get; set; } = new();
         public Dictionary<int, OnlineTimeEvent.Progress> OnlineTime { get; set; } = new();
         public Dictionary<string, byte> DuelLevels { get; set; } = new();
+        public Dictionary<string, byte> DuelDifficultyRewardLevels { get; set; } = new();
+        public HashSet<string> CompetitiveRewards { get; set; } = new();
         public long NextRewardId { get; set; } = FirstRewardId;
     }
 
@@ -280,7 +282,10 @@ internal static class QuestProgress
     internal static IEnumerable<ushort> GetEmblems(uint userNo) => ReadProgress(userNo).Emblems;
 
     internal static IEnumerable<RewardBox> GetStockRewards(uint userNo) =>
-        ReadProgress(userNo).StockRewards.Where(reward => reward.ClaimStarted == null);
+        ReadProgress(userNo, issueCompetitiveRewards: true).StockRewards.Where(reward => reward.ClaimStarted == null);
+
+    internal static void CollectCompetitiveRewards(uint userNo) =>
+        ReadProgress(userNo, issueCompetitiveRewards: true);
 
     internal static List<MissionAttendance.Entry> ReadAttendance(uint userNo, string eventKey) =>
         ReadProgress(userNo).Attendance.GetValueOrDefault(eventKey) ?? new();
@@ -395,6 +400,7 @@ internal static class QuestProgress
                 foreach (uint stock in stocks)
                     QueueStock(progress, stock);
                 progress.DuelLevels[period.Key] = ++level;
+                IssueDuelDifficultyRewards(progress, period);
                 Save(path, progress);
                 Log.Info($"[赛道对决] {userNo} {period.Key} 第 {level} 关完成，奖励入箱：{string.Join(", ", stocks)}");
                 return level;
@@ -405,6 +411,26 @@ internal static class QuestProgress
                 return null;
             }
         }
+    }
+
+    private static bool IssueDuelDifficultyRewards(PlayerProgress progress, TimeAttack.DuelPeriod period)
+    {
+        string key = period.Key;
+        int completed = Math.Min(progress.DuelLevels.GetValueOrDefault(key), period.Missions.Length);
+        int rewarded = progress.DuelDifficultyRewardLevels.GetValueOrDefault(key);
+        if (rewarded >= completed) return false;
+
+        for (int stage = rewarded; stage < completed; stage++)
+        {
+            // 对决列表和结算均使用难度 0，对应配置中的第一档。
+            var difficulty = period.Missions[stage].Element("difficulty");
+            if ((string)difficulty?.Attribute("rewardType") != "1") continue;
+            uint stock = Unsigned((string)difficulty.Attribute("rewardValue"));
+            if (stock > 0)
+                QueueStock(progress, stock);
+        }
+        progress.DuelDifficultyRewardLevels[key] = (byte)completed;
+        return true;
     }
 
     internal static bool? ClaimStockReward(SessionGroup session, long id, uint stock)
@@ -621,7 +647,7 @@ internal static class QuestProgress
         return true;
     }
 
-    private static PlayerProgress ReadProgress(uint userNo)
+    private static PlayerProgress ReadProgress(uint userNo, bool issueCompetitiveRewards = false)
     {
         lock (ProgressLock)
         {
@@ -639,6 +665,21 @@ internal static class QuestProgress
                         changed |= IssueReward(progress, definition, state);
                 }
                 changed |= IssueFreePassSteps(progress, now);
+                if (progress.DuelLevels.Count > 0)
+                {
+                    foreach (var period in TimeAttack.GetConfiguredDuelPeriods())
+                        changed |= IssueDuelDifficultyRewards(progress, period);
+                }
+                if (issueCompetitiveRewards)
+                {
+                    foreach (var reward in CompetitiveRanking.ClosedRewards(userNo, now, progress.CompetitiveRewards))
+                    {
+                        foreach (uint stock in reward.Stocks) QueueStock(progress, stock);
+                        if (reward.Emblem != 0) progress.Emblems.Add(reward.Emblem);
+                        progress.CompetitiveRewards.Add(reward.Key);
+                        changed = true;
+                    }
+                }
                 if (changed) Save(path, progress);
                 PayLucci(userNo, path, progress);
                 return progress;
@@ -679,7 +720,8 @@ internal static class QuestProgress
         var data = JsonSerializer.Deserialize<PlayerProgress>(JsonHelper.ReadAllTextDetect(path));
         if (data?.Quests == null || data.TrackMileage == null || data.StockRewards == null || data.Emblems == null
             || data.LucciRewards == null || data.PassPoints == null || data.PassRewardSteps == null || data.Attendance == null
-            || data.OnlineTime == null || data.DuelLevels == null)
+            || data.OnlineTime == null || data.DuelLevels == null || data.DuelDifficultyRewardLevels == null
+            || data.CompetitiveRewards == null)
             throw new JsonException("任务进度 JSON 无效");
         return data;
     }

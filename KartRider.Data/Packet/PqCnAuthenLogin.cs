@@ -92,6 +92,7 @@ namespace KartRider.Packet
             }
             EnsureProfileLoaded(packet.Nickname);
             Bingo.Get(userNo);
+            QuestProgress.CollectCompetitiveRewards(userNo);
             var loginConfig = ProfileService.GetProfileConfig(packet.Nickname);
             loginConfig.Rider.ClientId = clientId;
             if (packet.Nickname.Length > 1 && packet.Nickname.StartsWith("ob", StringComparison.OrdinalIgnoreCase))

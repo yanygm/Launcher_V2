@@ -39,10 +39,18 @@ namespace KartRider.Packet
             uint playedTrack = session.QuestTimeAttackTrack;
             session.QuestTimeAttackTrack = 0;
             bool validFinish = GameModes.IsValidFinishTime(finishConfig.Rider.Time);
+            if (session.CompetitiveAttempt is { Time: 0 } competitive)
+            {
+                if (RewardType <= 1 && validFinish)
+                    competitive.Time = finishConfig.Rider.Time;
+                else
+                    session.CompetitiveAttempt = null;
+            }
             if (playedTrack != 0 && RewardType <= 1 && validFinish)
                 QuestProgress.RecordTimeAttack(session, playedTrack);
             byte? duelLevel = null;
-            if (session.TimeAttackDuel is { } duel)
+            var duel = session.TimeAttackDuel;
+            if (duel != null)
             {
                 session.TimeAttackDuel = null;
                 if (RewardType == 1 && validFinish)
@@ -68,9 +76,8 @@ namespace KartRider.Packet
                     outPacket.WriteByte(0); //使用加速器道具（完成时累积）
                     outPacket.WriteByte(0); //撞击次数%s次以内
                     outPacket.WriteByte(0); //达成赛道纪录
-                    outPacket.WriteInt(0);
-                    outPacket.WriteByte(duelLevel.Value);
-                    outPacket.WriteInt(0);
+                    outPacket.WriteInt(duel.MissionSetIndex);
+                    TimeAttack.WriteDuelProgress(outPacket, duelLevel.Value);
                 }
                 else
                 {
@@ -88,6 +95,7 @@ namespace KartRider.Packet
                 }
                 session.Client.Send(outPacket);
             }
+            CompetitiveRanking.Submit(session);
             TrackRankData.AddTrackRank(finishConfig.Rider.Track, finishConfig.Rider.SpeedType, finishConfig.Rider.GameType, new TrackRank
             {
                 UserNO = session.UserNo,

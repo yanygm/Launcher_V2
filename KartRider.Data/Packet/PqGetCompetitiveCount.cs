@@ -27,14 +27,20 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            List<string> Competitive = TimeAttack.GetCompetitive();
+            var now = DateTime.Now;
+            var season = CompetitiveRanking.Current(now);
             using (OutPacket outPacket = new OutPacket("PrGetCompetitiveCount"))
             {
-                //outPacket.WriteHexString("B3 02 52 1B 00 00 B4 02 54 1B 00 00 B9 02 82 1B 00 00");
-                foreach (var track in Competitive)
+                if (season != null && season.Tracks.TryGetValue(CompetitiveRanking.Week(season, now), out var tracks))
                 {
-                    outPacket.WriteUInt(Adler32Helper.GenerateAdler32_UNICODE(track, 0));
-                    outPacket.WriteShort(0);
+                    var records = CompetitiveRanking.Records(session.UserNo, season, CompetitiveRanking.Week(season, now));
+                    foreach (uint track in tracks)
+                    {
+                        var best = records.Find(row => row.Track == track);
+                        outPacket.WriteUInt(track);
+                        outPacket.WriteShort(best?.FinishDate == now.Date
+                            ? (short)Math.Clamp(best.DailyFinishes, 0, short.MaxValue) : (short)0);
+                    }
                 }
                 session.Client.Send(outPacket);
             }

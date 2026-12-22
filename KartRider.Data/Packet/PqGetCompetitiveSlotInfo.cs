@@ -27,27 +27,9 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            var manager = new CompetitiveDataManager();
-            var competitiveData = manager.LoadAllData(session.Client.Nickname);
-            using (OutPacket outPacket = new OutPacket("PrGetCompetitiveSlotInfo"))
-            {
-                outPacket.WriteInt(competitiveData.Count);
-                foreach (var competitive in competitiveData)
-                {
-                    outPacket.WriteUInt(competitive.Track);
-                    outPacket.WriteUInt(competitive.Track);
-                    outPacket.WriteUShort(competitive.Kart);
-                    outPacket.WriteUInt(competitive.Time);
-                    outPacket.WriteHexString("FF FF FF FF");
-                    outPacket.WriteShort(competitive.Booster);
-                    outPacket.WriteUInt(competitive.BoosterPoint);
-                    outPacket.WriteShort(competitive.Crash);
-                    outPacket.WriteUInt(competitive.CrashPoint);
-                    outPacket.WriteUInt(competitive.Point);
-                    outPacket.WriteInt(0);
-                }
-                session.Client.Send(outPacket);
-            }
+            var now = DateTime.Now;
+            var season = CompetitiveRanking.Current(now);
+            CompetitiveRanking.SendSlots(session, season, season == null ? 0 : CompetitiveRanking.Week(season, now));
             return true;
         }
     }

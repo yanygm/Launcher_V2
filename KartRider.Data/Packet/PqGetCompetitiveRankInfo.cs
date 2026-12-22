@@ -27,9 +27,22 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
+            var now = DateTime.Now;
+            var season = CompetitiveRanking.Current(now);
+            var player = CompetitiveRanking.Standings(season).Find(row => row.UserNo == session.UserNo);
+            int[] weeks = season == null ? Array.Empty<int>() : season.Tracks.Keys
+                .Where(week => week <= CompetitiveRanking.Week(season, now)).OrderBy(week => week).ToArray();
             using (OutPacket outPacket = new OutPacket("PrGetCompetitiveRankInfo"))
             {
-                outPacket.WriteHexString("01 00 00 00 00 FF 00 00 00 00 00 00 00 00 00 00 00 00");
+                outPacket.WriteByte(1);
+                CompetitiveRanking.WriteStanding(outPacket, player);
+                outPacket.WriteInt(weeks.Length);
+                foreach (int week in weeks)
+                {
+                    outPacket.WriteByte((byte)week);
+                    CompetitiveRanking.WriteStanding(outPacket,
+                        CompetitiveRanking.Standings(season, week).Find(row => row.UserNo == session.UserNo));
+                }
                 session.Client.Send(outPacket);
             }
             return true;

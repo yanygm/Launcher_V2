@@ -37,10 +37,7 @@ namespace KartRider.Packet
                 outPacket.WriteDateTime(now);
                 outPacket.WriteInt(periods.Count);
                 foreach (var period in periods)
-                {
-                    outPacket.WriteByte(levels.GetValueOrDefault(period.Key));
-                    outPacket.WriteInt(0);
-                }
+                    TimeAttack.WriteDuelProgress(outPacket, levels.GetValueOrDefault(period.Key));
                 session.Client.Send(outPacket);
             }
             return true;

@@ -38,7 +38,7 @@ namespace KartRider.Packet
             var StartTimeAttack_StartType = inPacket.ReadByte();
             var StartTimeAttack_Unk3 = inPacket.ReadInt();
             bool isDuel = inPacket.ReadByte() == 1;
-            uint duelTrack = inPacket.ReadUInt();
+            int missionSetIndex = inPacket.ReadInt(); // 客户端按赛道选择的 missionSet 序号
             attackConfig.Rider.AttackType = inPacket.ReadByte();
             var StartTimeAttack_TimaAttackMpdeType = inPacket.ReadByte();
             var StartTimeAttack_TimaAttackMpde = inPacket.ReadInt();
@@ -59,13 +59,18 @@ namespace KartRider.Packet
                 StartTimeAttack_RandomTrackGameType, StartTimeAttack_Track);
             session.QuestTimeAttackTrack = attackConfig.Rider.Track;
             session.TimeAttackDuel = null;
-            if (isDuel && duelTrack == attackConfig.Rider.Track)
+            // 客户端的竞争排位开跑使用 AttackType=1，付费字段是另一项。
+            session.CompetitiveAttempt = !isDuel && attackConfig.Rider.AttackType == 1
+                && StartTimeAttack_Track == attackConfig.Rider.Track
+                ? CompetitiveRanking.Start(DateTime.Now, attackConfig.Rider.Track, attackConfig.Rider.SpeedType,
+                    attackConfig.Rider.GameType, Kart_id) : null;
+            if (isDuel && StartTimeAttack_Track == attackConfig.Rider.Track)
             {
-                var period = TimeAttack.GetDuelPeriods(DateTime.Now).Find(active => active.Track == duelTrack);
+                var period = TimeAttack.GetDuelPeriods(DateTime.Now).Find(active => active.Track == StartTimeAttack_Track);
                 if (period != null)
                 {
                     byte level = QuestProgress.GetDuelLevels(session.UserNo).GetValueOrDefault(period.Key);
-                    session.TimeAttackDuel = new TimeAttack.DuelAttempt(period, level);
+                    session.TimeAttackDuel = new TimeAttack.DuelAttempt(period, level, missionSetIndex);
                 }
             }
             ProfileService.Save(session.Client.Nickname, attackConfig);

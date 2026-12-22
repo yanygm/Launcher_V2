@@ -91,6 +91,15 @@ internal static class PlayerIdentity
         }
     }
 
+    internal static KeyValuePair<uint, string>[] GetPlayers()
+    {
+        lock (Gate)
+        {
+            Load();
+            return ById.ToArray();
+        }
+    }
+
     internal static uint GetOrCreate(string nickname)
     {
         if (!ClientSession.IsSafeNickname(nickname))
