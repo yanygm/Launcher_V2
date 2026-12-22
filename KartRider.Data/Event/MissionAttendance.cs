@@ -56,12 +56,18 @@ internal static class MissionAttendance
             if (rewards.Length == 0 || rewards.Where((reward, index) => reward.Number != index + 1 || reward.NormalStock == 0).Any())
                 continue;
             var eventMissions = missions.Where(mission => mission.Id / 100 == id && mission.Start <= end && mission.End >= start)
+                .OrderByDescending(mission => mission.Start == start && mission.End == end)
                 .GroupBy(mission => mission.Id).ToDictionary(group => group.Key, group => group.First());
             list.TryAdd((id, start), new Event(id, start, end, rewards, eventMissions));
         }
         events = list.Values.OrderByDescending(e => e.Start).ToArray();
         foreach (Event activity in events)
+        {
             Log.Info($"[签到] 数据包保留第 {activity.Id} 期：{activity.Start:yyyy-MM-dd HH:mm} 至 {activity.End:yyyy-MM-dd HH:mm}，{activity.Rewards.Length} 档");
+            if (activity.Rewards.Skip(1).Any(reward => reward.UpgradeStock != 0)
+                && !activity.Missions.Values.Any(mission => mission.Start <= activity.Start))
+                Log.Warn($"[签到] 第 {activity.Id} 期开始时没有有效升级任务，请核对 missionAttendQuest.xml 的 eventDateTime");
+        }
     }
 
     internal static Event GetCurrentEvent(DateTime now) =>
@@ -166,7 +172,8 @@ internal static class MissionAttendance
         reward.UpgradeStock != 0 && previous != null && previous.MissionCompletedAt != DateTime.MinValue
             ? reward.UpgradeStock : reward.NormalStock;
 
-    internal static bool RecordFinish(Event activity, Dictionary<string, List<Entry>> attendance, string nickname, DateTime now)
+    internal static bool RecordFinish(Event activity, Dictionary<string, List<Entry>> attendance, string nickname,
+        DateTime now, int trackLength)
     {
         if (activity == null || !attendance.TryGetValue(activity.Key, out var history) || history.Count >= activity.Rewards.Length)
             return false;
@@ -174,11 +181,20 @@ internal static class MissionAttendance
         if (entry == null || entry.SignedAt.Date != now.Date || entry.MissionCompletedAt != DateTime.MinValue)
             return false;
         Mission mission = activity.GetMission(history.Count);
-        if (mission == null || mission.Type != 3 || mission.Goal <= 0
+        if (mission == null || mission.Goal <= 0
             || now < mission.Start || now > mission.End || !Matches(mission.Restriction, nickname))
             return false;
-        entry.Progress++;
-        if (entry.Progress >= mission.Goal)
+
+        int amount = mission.Type switch
+        {
+            3 => 1,
+            15 => trackLength, // 赛道 length 和任务目标都以 0.1 km 为单位
+            _ => 0
+        };
+        if (amount <= 0) return false;
+
+        entry.Progress = (int)Math.Min(mission.Goal, (long)Math.Max(0, entry.Progress) + amount);
+        if (entry.Progress == mission.Goal)
             entry.MissionCompletedAt = now;
         return true;
     }

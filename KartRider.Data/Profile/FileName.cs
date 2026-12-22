@@ -44,6 +44,7 @@ namespace Profile
         public static string pinFile = Path.GetFullPath(Path.Combine(appDir, @"KartRider.pin"));
         public static string ProfileDir = Path.GetFullPath(Path.Combine(appDir, @"Profile"));
         public static string Load_Settings = Path.GetFullPath(Path.Combine(ProfileDir, @"Settings.json"));
+        public static string OnlineTimeEvent_LoadFile => Path.Combine(ProfileDir, "OnlineTimeEvent.json");
         public static string Load_TrackRank = Path.GetFullPath(Path.Combine(appDir, @"TrackRank"));
         /// <summary>
         /// ModelMax.xml 的固定路径：Profile\ModelMax.xml。

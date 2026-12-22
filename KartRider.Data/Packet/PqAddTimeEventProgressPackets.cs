@@ -39,6 +39,7 @@ namespace KartRider.Packet
                 eventId = first;
                 stepId = inPacket.ReadInt();
             }
+            // 当前客户端还附带自己的活动时间；是否开放和达标由服务端时间及存档判定。
             OnlineTimeEvent.Claim(session, eventId, stepId);
             return true;
         }

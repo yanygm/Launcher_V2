@@ -1,6 +1,8 @@
 using KartRider.IO.Packet;
+using KartRider.Logging;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json.Serialization;
 
@@ -9,14 +11,25 @@ namespace KartRider;
 internal static class OnlineTimeEvent
 {
     internal sealed record Step(int Id, uint Stock, int Increment, int Target);
-    internal sealed record Activity(int Id, DateTime Start, DateTime End, Step[] Steps);
+    internal sealed record Activity(int Id, DateTime Start, DateTime End, string Title, Step[] Steps);
+    private sealed record Schedule(int Id, DateTime Start, DateTime End, string Title, Reward[] Rewards);
+    private sealed record Reward(uint StockId, int Minutes);
+
+    private enum ClaimResult
+    {
+        PeriodEnded = 0,
+        SyncRequired = 1,
+        InvalidStock = 4,
+        Unavailable = 5,
+        Success = 6
+    }
 
     internal sealed class Progress
     {
         public long OnlineTicks { get; set; }
         public HashSet<int> Claimed { get; set; } = new();
         [JsonIgnore]
-        public int Points => (int)(OnlineTicks / TimeSpan.TicksPerMinute) * 15;
+        public int Points => (int)(OnlineTicks / TimeSpan.TicksPerMinute) * PointsPerMinute;
     }
 
     private sealed class Clock
@@ -28,26 +41,51 @@ internal static class OnlineTimeEvent
     }
 
     private const string Title = "累计在线活动";
+    private const int PointsPerMinute = 15;
     private static readonly object OnlineLock = new();
     private static readonly Dictionary<uint, Clock> Clocks = new();
+    private static Activity[] Activities = Array.Empty<Activity>();
 
-    // 奖励表由服务端下发；客户端只带界面与文案。日期及每档字段来自两份官服初始化回包。
-    private static readonly Activity[] Activities =
+    internal static void LoadConfig(string path)
     {
-        Create(261203, 3, 10, (12938,450), (12441,450), (11928,900), (29097,900), (29096,900),
-            (32691,900), (32688,900), (32688,1800), (32692,900), (32662,900)),
-        Create(261217, 17, 31, (32834,450), (32898,450), (32899,900), (32836,900), (28986,1350),
-            (29153,1350), (32836,1350), (29020,1650), (29154,1050), (32877,1050))
-    };
+        Activities = Array.Empty<Activity>();
+        var schedules = JsonHelper.DeserializeNoBom<Schedule[]>(path);
+        if (schedules == null)
+        {
+            Log.Warn($"[在线活动] {Path.GetFileName(path)} 缺失或无法读取，累计在线活动未启用");
+            return;
+        }
 
-    private static Activity Create(int id, int firstDay, int lastDay, params (uint Stock, int Increment)[] rewards)
-    {
-        int target = 0;
-        var steps = rewards.Select((reward, index) =>
-            new Step(index + 1, reward.Stock, reward.Increment, target += reward.Increment)).ToArray();
-        // 官服包里的日期时间精度为四秒，按已记录的结束时刻，不推迟活动结束。
-        return new Activity(id, new DateTime(2026, 12, firstDay, 6, 0, 0),
-            new DateTime(2026, 12, lastDay, 5, 59, 56), steps);
+        var activities = new List<Activity>();
+        foreach (var schedule in schedules)
+        {
+            if (schedule == null || schedule.Id <= 0 || schedule.Start == DateTime.MinValue || schedule.End <= schedule.Start
+                || schedule.Rewards is not { Length: > 0 }
+                || schedule.Rewards.Any(reward => reward == null || reward.StockId == 0 || reward.Minutes <= 0)
+                || schedule.Rewards.Sum(reward => (long)reward.Minutes) > int.MaxValue / PointsPerMinute)
+            {
+                Log.Warn($"[在线活动] 第 {schedule?.Id} 期的期号、日期或奖励档位无效，已跳过");
+                continue;
+            }
+            if (activities.Any(activity => activity.Id == schedule.Id
+                || (activity.Start <= schedule.End && schedule.Start <= activity.End)))
+            {
+                Log.Warn($"[在线活动] 第 {schedule.Id} 期期号重复或日期与已载入活动重叠，已跳过");
+                continue;
+            }
+
+            int target = 0;
+            var steps = schedule.Rewards.Select((reward, index) =>
+            {
+                int increment = reward.Minutes * PointsPerMinute;
+                target += increment;
+                return new Step(index + 1, reward.StockId, increment, target);
+            }).ToArray();
+            activities.Add(new Activity(schedule.Id, schedule.Start, schedule.End,
+                string.IsNullOrWhiteSpace(schedule.Title) ? Title : schedule.Title, steps));
+            Log.Info($"[在线活动] 第 {schedule.Id} 期：{schedule.Start:yyyy-MM-dd HH:mm:ss} 至 {schedule.End:yyyy-MM-dd HH:mm:ss}，{steps.Length} 档");
+        }
+        Activities = activities.OrderBy(activity => activity.Start).ToArray();
     }
 
     internal static Activity GetActive(DateTime now) =>
@@ -172,28 +210,52 @@ internal static class OnlineTimeEvent
 
     internal static void Claim(SessionGroup session, int eventId, int stepId)
     {
-        DateTime now = DateTime.Now;
-        Activity activity = GetActive(now);
-        uint stock = 0;
-        Progress progress = null;
-        if (activity != null && (eventId == 0 || eventId == activity.Id)
-            && IsCurrent(session, out uint userNo))
+        if (!IsCurrent(session, out uint userNo)) return;
+        lock (OnlineLock)
         {
-            lock (OnlineLock)
+            DateTime now = DateTime.Now;
+            Activity activity = GetActive(now);
+            if (activity == null || (eventId != 0 && eventId != activity.Id))
             {
-                progress = Collect(userNo, GetClock(userNo, now), activity, now);
-                var step = activity.Steps.FirstOrDefault(candidate => candidate.Id == stepId);
-                if (progress != null && step != null)
-                    progress = QuestProgress.UpdateOnlineTime(userNo, activity, 0, step, out stock);
+                SendClaimReply(session, ClaimResult.PeriodEnded, null, null, stepId, 0, now);
+                return;
             }
+
+            var step = activity.Steps.FirstOrDefault(candidate => candidate.Id == stepId);
+            var progress = Collect(userNo, GetClock(userNo, now), activity, now);
+            ClaimResult result = ClaimStep(userNo, activity, step, ref progress, out uint stock);
+            SendClaimReply(session, result, activity, progress, stepId, stock, now);
         }
+    }
+
+    private static ClaimResult ClaimStep(uint userNo, Activity activity, Step step, ref Progress progress, out uint stock)
+    {
+        stock = 0;
+        if (progress == null) return ClaimResult.Unavailable;
+        if (step == null || progress.Points < step.Target) return ClaimResult.SyncRequired;
+
+        progress = QuestProgress.UpdateOnlineTime(userNo, activity, 0, step, out stock);
+        if (progress == null) return ClaimResult.Unavailable;
+        return stock != 0 ? ClaimResult.Success : ClaimResult.InvalidStock;
+    }
+
+    private static void SendClaimReply(SessionGroup session, ClaimResult result, Activity activity, Progress progress,
+        int stepId, uint stock, DateTime now)
+    {
         using var reply = new OutPacket("PrAddTimeEventReqRewardPacket");
-        reply.WriteInt(stock == 0 ? 1 : 0);
-        reply.WriteInt(activity?.Id ?? 0);
+        WriteClaimReply(reply, result, activity, progress, stepId, stock, now);
+        session.Client.Send(reply);
+    }
+
+    private static void WriteClaimReply(OutPacket reply, ClaimResult result, Activity activity, Progress progress,
+        int stepId, uint stock, DateTime now)
+    {
+        // 客户端按「状态、完整进度、档位、商品、时间」读取；0 是活动已结束，6 是领取成功。
+        reply.WriteInt((int)result);
+        WriteProgress(reply, activity, progress ?? new Progress());
         reply.WriteInt(stepId);
         reply.WriteUInt(stock);
-        session.Client.Send(reply);
-        if (activity != null && progress != null) SendStepInfo(session, activity, progress);
+        reply.WriteDateTime(now);
     }
 
     internal static void WriteInit(OutPacket packet, Activity activity, Progress progress, DateTime now)
@@ -201,7 +263,7 @@ internal static class OnlineTimeEvent
         packet.WriteInt(activity?.Id ?? 0);
         packet.WriteDateTime(activity?.Start ?? DateTime.MinValue);
         packet.WriteDateTime(activity?.End ?? DateTime.MinValue);
-        packet.WriteString(Title);
+        packet.WriteString(activity?.Title ?? Title);
         packet.WriteInt(activity?.Steps.Length ?? 0);
         if (activity != null)
         {

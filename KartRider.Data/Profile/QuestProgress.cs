@@ -476,7 +476,7 @@ internal static class QuestProgress
                     progress.TrackMileage[race.Track.ID] = Math.Max(0, mileage) + race.Length;
                 }
                 if (race.Multiplayer && race.Finished)
-                    changed |= MissionAttendance.RecordFinish(attendanceEvent, progress.Attendance, nickname, now);
+                    changed |= MissionAttendance.RecordFinish(attendanceEvent, progress.Attendance, nickname, now, race.Length);
 
                 // 前置任务必须在本局之前完成，同一局不会同时推进前后两项。
                 var completed = progress.Quests.Where(pair => pair.Value?.CompletionCount > 0)

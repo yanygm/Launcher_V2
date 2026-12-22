@@ -85,6 +85,7 @@ namespace KartRider
                 FileName.EnsureProfileDir();
                 ProfileService.LoadSettings();
                 ApplyLogSettings();
+                OnlineTimeEvent.LoadConfig(FileName.OnlineTimeEvent_LoadFile);
                 ClientItemRules.SetEnabled(!noKartRules);
                 // 检查更新：AutoUpdate 开启时静默更新，关闭时弹窗提示
                 await Update.UpdateDataAsync(ProfileService.SettingConfig.AutoUpdate);
