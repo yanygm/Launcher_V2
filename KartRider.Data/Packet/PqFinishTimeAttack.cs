@@ -38,8 +38,19 @@ namespace KartRider.Packet
             finishConfig.Rider.Time = inPacket.ReadUInt();
             uint playedTrack = session.QuestTimeAttackTrack;
             session.QuestTimeAttackTrack = 0;
-            if (playedTrack != 0 && RewardType <= 1 && GameModes.IsValidFinishTime(finishConfig.Rider.Time))
+            bool validFinish = GameModes.IsValidFinishTime(finishConfig.Rider.Time);
+            if (playedTrack != 0 && RewardType <= 1 && validFinish)
                 QuestProgress.RecordTimeAttack(session, playedTrack);
+            byte? duelLevel = null;
+            if (session.TimeAttackDuel is { } duel)
+            {
+                session.TimeAttackDuel = null;
+                if (RewardType == 1 && validFinish)
+                {
+                    duelLevel = QuestProgress.CompleteDuel(session.UserNo, duel, DateTime.Now);
+                    if (duelLevel == null) session.TimeAttackDuel = duel; // 存盘失败，可重试同一关
+                }
+            }
             var finishReward = TimeReward.FinishReward(RewardType);
             finishConfig.Rider.RP += finishReward.RP;
             finishConfig.Rider.Lucci += finishReward.Lucci;
@@ -49,9 +60,8 @@ namespace KartRider.Packet
             using (OutPacket outPacket = new OutPacket("PrFinishTimeAttack"))
             {
                 outPacket.WriteInt(type);
-                if (finishConfig.Rider.AttackType == 0 && RewardType == 1)
+                if (duelLevel is > 0)
                 {
-                    byte Level = TimeAttack.TrainingMission(session.Client.Nickname, finishConfig.Rider.Track);
                     outPacket.WriteInt(0);
                     outPacket.WriteInt(0);
                     outPacket.WriteByte(0); //完成赛道
@@ -59,7 +69,7 @@ namespace KartRider.Packet
                     outPacket.WriteByte(0); //撞击次数%s次以内
                     outPacket.WriteByte(0); //达成赛道纪录
                     outPacket.WriteInt(0);
-                    outPacket.WriteByte(Level);
+                    outPacket.WriteByte(duelLevel.Value);
                     outPacket.WriteInt(0);
                 }
                 else

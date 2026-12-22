@@ -25,6 +25,7 @@ internal static class QuestProgress
         public Dictionary<uint, HashSet<int>> PassRewardSteps { get; set; } = new();
         public Dictionary<string, List<MissionAttendance.Entry>> Attendance { get; set; } = new();
         public Dictionary<int, OnlineTimeEvent.Progress> OnlineTime { get; set; } = new();
+        public Dictionary<string, byte> DuelLevels { get; set; } = new();
         public long NextRewardId { get; set; } = FirstRewardId;
     }
 
@@ -367,6 +368,45 @@ internal static class QuestProgress
         }
     }
 
+    internal static Dictionary<string, byte> GetDuelLevels(uint userNo) => ReadProgress(userNo).DuelLevels;
+
+    internal static byte? CompleteDuel(uint userNo, TimeAttack.DuelAttempt attempt, DateTime now)
+    {
+        var period = attempt.Period;
+        if (!TimeAttack.GetDuelPeriods(now).Any(active => active.Key == period.Key))
+            return 0;
+
+        lock (ProgressLock)
+        {
+            try
+            {
+                string path = GetPath(userNo);
+                if (path == null) return 0;
+                var progress = Load(path);
+                byte level = progress.DuelLevels.GetValueOrDefault(period.Key);
+                if (level != attempt.Level || level >= period.Missions.Length || level == byte.MaxValue)
+                    return level;
+
+                // 旧 TrainingMission.json 没有周期，不用于恢复任何一期的等级。
+                var stocks = period.Missions[level].Elements("reward")
+                    .Where(reward => (string)reward.Attribute("type") == "1")
+                    .Select(reward => Unsigned((string)reward.Attribute("value")))
+                    .Where(stock => stock > 0).ToArray();
+                foreach (uint stock in stocks)
+                    QueueStock(progress, stock);
+                progress.DuelLevels[period.Key] = ++level;
+                Save(path, progress);
+                Log.Info($"[赛道对决] {userNo} {period.Key} 第 {level} 关完成，奖励入箱：{string.Join(", ", stocks)}");
+                return level;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Log.Warn($"[赛道对决] {userNo} 保存失败: {ex.Message}");
+                return null;
+            }
+        }
+    }
+
     internal static bool? ClaimStockReward(SessionGroup session, long id, uint stock)
     {
         if (id < FirstRewardId || id >= EndRewardId) return null;
@@ -639,7 +679,7 @@ internal static class QuestProgress
         var data = JsonSerializer.Deserialize<PlayerProgress>(JsonHelper.ReadAllTextDetect(path));
         if (data?.Quests == null || data.TrackMileage == null || data.StockRewards == null || data.Emblems == null
             || data.LucciRewards == null || data.PassPoints == null || data.PassRewardSteps == null || data.Attendance == null
-            || data.OnlineTime == null)
+            || data.OnlineTime == null || data.DuelLevels == null)
             throw new JsonException("任务进度 JSON 无效");
         return data;
     }

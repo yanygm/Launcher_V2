@@ -1,8 +1,8 @@
 using KartRider;
-using Profile;
+using KartRider.Common.Utilities;
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Xml.Linq;
 
@@ -12,81 +12,38 @@ public static class TimeAttack
     public static XDocument timeAttackCompetitive = new XDocument();
     public static XDocument timeAttackCompetitiveData = new XDocument();
 
-    public static byte GetTrackLevel(string Nickname, uint track)
+    internal sealed record DuelPeriod(uint Track, DateTime Start, DateTime End, XElement[] Missions)
     {
-        if (!FileName.FileNames.ContainsKey(Nickname))
-        {
-            FileName.Load(Nickname);
-        }
-        var filename = FileName.FileNames[Nickname];
-        var TrainingMission = new List<TrainingMission>();
-        if (File.Exists(filename.TrainingMission_LoadFile))
-        {
-            TrainingMission = JsonHelper.DeserializeNoBom<List<TrainingMission>>(filename.TrainingMission_LoadFile);
-        }
-        var trackLevel = TrainingMission.FirstOrDefault(item => item.Track == track);
-        if (trackLevel != null)
-        {
-            return trackLevel.Level;
-        }
-        else
-        {
-            return 0;
-        }
+        internal string Key => FormattableString.Invariant($"{Track:X8}:{Start:yyyyMMddHHmmss}:{End:yyyyMMddHHmmss}");
     }
 
-    public static byte TrainingMission(string Nickname, uint Track)
-    {
-        if (!FileName.FileNames.ContainsKey(Nickname))
-        {
-            FileName.Load(Nickname);
-        }
-        var filename = FileName.FileNames[Nickname];
-        var TrainingMission = new List<TrainingMission>();
-        if (File.Exists(filename.TrainingMission_LoadFile))
-        {
-            TrainingMission = JsonHelper.DeserializeNoBom<List<TrainingMission>>(filename.TrainingMission_LoadFile);
-        }
-        var trackLevel = TrainingMission.FirstOrDefault(item => item.Track == Track);
-        if (trackLevel != null)
-        {
-            trackLevel.Level++;
-            File.WriteAllText(filename.TrainingMission_LoadFile, JsonHelper.Serialize(TrainingMission));
-            return trackLevel.Level;
-        }
-        else
-        {
-            var initial = new TrainingMission { Track = Track, Level = 1 };
-            TrainingMission.Add(initial);
-            File.WriteAllText(filename.TrainingMission_LoadFile, JsonHelper.Serialize(TrainingMission));
-            return initial.Level;
-        }
-    }
+    internal sealed record DuelAttempt(DuelPeriod Period, byte Level);
 
-    public static List<string> GetMissionList()
+    internal static List<DuelPeriod> GetDuelPeriods(DateTime now)
     {
-        DateTime now = DateTime.Now;
-
-        // 解析当前流中的任务
-        var currentMissionList = timeAttackMission.Descendants("duelMission")
-            .Where(mission =>
+        var periods = new Dictionary<uint, DuelPeriod>();
+        // period 的结束时间精确到秒，05:59:59 整秒仍然有效。
+        now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond));
+        foreach (XElement duel in timeAttackMission.Descendants("duelMission"))
+        {
+            string trackId = (string)duel.Attribute("trackId");
+            if (string.IsNullOrWhiteSpace(trackId)) continue;
+            uint track = Adler32Helper.GenerateAdler32_UNICODE(trackId, 0);
+            foreach (XElement set in duel.Elements("missionSet"))
             {
-                string period = mission.Element("missionSet")?.Attribute("period")?.Value;
-                if (string.IsNullOrEmpty(period)) return false;
+                string[] dates = ((string)set.Attribute("period"))?.Split('~', StringSplitOptions.TrimEntries);
+                if (dates?.Length != 2
+                    || !DateTime.TryParseExact(dates[0], "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime start)
+                    || !DateTime.TryParseExact(dates[1], "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime end)
+                    || now < start || now > end)
+                    continue;
 
-                string[] timeRange = period.Split('~');
-                if (timeRange.Length != 2) return false;
-
-                if (!DateTime.TryParse(timeRange[0], out DateTime startTime)) return false;
-                if (!DateTime.TryParse(timeRange[1], out DateTime endTime)) return false;
-
-                return now >= startTime && now <= endTime;
-            })
-            .Select(mission => mission.Attribute("trackId")?.Value)
-            .Where(trackId => !string.IsNullOrEmpty(trackId))
-            .ToList();
-
-        return currentMissionList;
+                XElement[] missions = set.Elements("mission").ToArray();
+                if (missions.Length > 0 && (!periods.TryGetValue(track, out var current) || start > current.Start))
+                    periods[track] = new DuelPeriod(track, start, end, missions);
+            }
+        }
+        return periods.Values.ToList();
     }
 
     public static List<string> GetCompetitive()
@@ -100,10 +57,4 @@ public static class TimeAttack
         CompleteTrackScoreCalculator calculator = new CompleteTrackScoreCalculator();
         return calculator.LoadFromXml(timeAttackCompetitiveData);
     }
-}
-
-public class TrainingMission
-{
-    public uint Track { get; set; }
-    public byte Level { get; set; }
 }

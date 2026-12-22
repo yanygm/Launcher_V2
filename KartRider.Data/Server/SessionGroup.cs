@@ -25,6 +25,7 @@ namespace KartRider
         }
 
         internal uint QuestTimeAttackTrack { get; set; }
+        internal TimeAttack.DuelAttempt TimeAttackDuel { get; set; }
         internal RandomTrack.Rotation TimeAttackTrackRotation { get; } = new();
         public int SendPlaneCount = 6;
         public int TotalSendPlaneCount = 6;

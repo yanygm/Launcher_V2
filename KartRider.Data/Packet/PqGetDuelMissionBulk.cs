@@ -27,20 +27,20 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup session, InPacket inPacket)
         {
-            List<string> MissionList = TimeAttack.GetMissionList();
+            DateTime now = DateTime.Now;
+            var periods = TimeAttack.GetDuelPeriods(now);
+            var levels = QuestProgress.GetDuelLevels(session.UserNo);
             using (OutPacket outPacket = new OutPacket("PrGetDuelMissionBulk"))
             {
                 outPacket.WriteInt(0);
                 outPacket.WriteInt(0);
-                outPacket.WriteDateTime(DateTime.Now);
-                outPacket.WriteInt(MissionList.Count);
-                foreach (string Track in MissionList)
+                outPacket.WriteDateTime(now);
+                outPacket.WriteInt(periods.Count);
+                foreach (var period in periods)
                 {
-                    byte Level = TimeAttack.GetTrackLevel(session.Client.Nickname, Adler32Helper.GenerateAdler32_UNICODE(Track, 0));
-                    outPacket.WriteByte(Level);
+                    outPacket.WriteByte(levels.GetValueOrDefault(period.Key));
                     outPacket.WriteInt(0);
                 }
-                //outPacket.WriteHexString("0F 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00");
                 session.Client.Send(outPacket);
             }
             return true;

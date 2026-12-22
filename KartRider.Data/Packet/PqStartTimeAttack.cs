@@ -37,8 +37,8 @@ namespace KartRider.Packet
             var FlyingPet_id = inPacket.ReadUShort();
             var StartTimeAttack_StartType = inPacket.ReadByte();
             var StartTimeAttack_Unk3 = inPacket.ReadInt();
-            var StartTimeAttack_Unk4 = inPacket.ReadInt();
-            var StartTimeAttack_Unk5 = inPacket.ReadByte();
+            bool isDuel = inPacket.ReadByte() == 1;
+            uint duelTrack = inPacket.ReadUInt();
             attackConfig.Rider.AttackType = inPacket.ReadByte();
             var StartTimeAttack_TimaAttackMpdeType = inPacket.ReadByte();
             var StartTimeAttack_TimaAttackMpde = inPacket.ReadInt();
@@ -58,6 +58,16 @@ namespace KartRider.Packet
             attackConfig.Rider.Track = RandomTrack.GetRandomTrack(session.TimeAttackTrackRotation,
                 StartTimeAttack_RandomTrackGameType, StartTimeAttack_Track);
             session.QuestTimeAttackTrack = attackConfig.Rider.Track;
+            session.TimeAttackDuel = null;
+            if (isDuel && duelTrack == attackConfig.Rider.Track)
+            {
+                var period = TimeAttack.GetDuelPeriods(DateTime.Now).Find(active => active.Track == duelTrack);
+                if (period != null)
+                {
+                    byte level = QuestProgress.GetDuelLevels(session.UserNo).GetValueOrDefault(period.Key);
+                    session.TimeAttackDuel = new TimeAttack.DuelAttempt(period, level);
+                }
+            }
             ProfileService.Save(session.Client.Nickname, attackConfig);
             byte StartType = 3;
             StartGameData.Start_KartSpac(session, session.Client.Nickname, StartType, StartTimeAttack_StartType, StartTimeAttack_Unk1, attackConfig.Rider.Track, attackConfig.Rider.SpeedType, Kart_id, FlyingPet_id);

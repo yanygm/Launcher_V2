@@ -31,9 +31,6 @@ namespace KartRider
             {
                 // 与 KartRider.exe.c 的资源管理层一致：所有 .lpk 的记录表先合并成一张按路径索引的全局表，
                 // 只有真正需要解析的条目才打开分包、定位到数据区并解密（见 LpkResourceManager）。
-                // Profile.Setting.ReadDuplicateLpkFiles：true = 同一路径的多份分包副本全部读入后按条目去重，
-                // false = 回到旧行为，每个虚拟路径只读先装载的那一份。
-                LpkResourceManager.ReadDuplicateSources = ProfileService.SettingConfig.ReadDuplicateLpkFiles;
                 var archives = new LpkResourceManager();
                 if (!archives.Open(input, out string openError))
                 {
@@ -44,6 +41,7 @@ namespace KartRider
                 Log.Debug("==============================");
                 regionCode = archives.DetectRegionCode();
                 LoadMissionAttendance(archives, regionCode);
+                LoadQuestAutomation(archives, regionCode);
 
                 // 只登记名字、不解密：随机池校验要覆盖所有分包（含补丁包）里的赛道资源
                 foreach (string rawPath in archives.AllPaths)
@@ -52,21 +50,14 @@ namespace KartRider
                 // 目录树里只放「可能需要解析」的条目，GetData() 才真正读盘解密
                 archives.BuildRequiredTree(regionCode);
                 Log.Debug($"[Data] 索引 {archives.ArchiveCount} 个 LPK / {archives.PathCount} 条记录，待解析 {archives.RequiredCount} 条");
-                string duplicateMode = LpkResourceManager.ReadDuplicateSources
-                    ? "全部读入并按条目去重"
-                    : "只读先装载的一份（旧行为）";
                 if (archives.DuplicatePathCount > 0)
-                    Log.Warn($"[Data] 索引里有 {archives.DuplicatePathCount} 条虚拟路径在多个分包中重复出现（多余副本 {archives.DuplicateRecordCount} 条），ReadDuplicateLpkFiles={LpkResourceManager.ReadDuplicateSources} → {duplicateMode}：{string.Join("；", archives.DuplicateSamples)}");
+                    Log.Warn($"[Data] 索引里有 {archives.DuplicatePathCount} 条虚拟路径在多个分包中重复出现（多余副本 {archives.DuplicateRecordCount} 条），只读取首份：{string.Join("；", archives.DuplicateSamples)}");
                 else
-                    Log.Debug($"[Data] 索引里没有跨分包重复的虚拟路径（ReadDuplicateLpkFiles={LpkResourceManager.ReadDuplicateSources}）");
+                    Log.Debug("[Data] 索引里没有跨分包重复的虚拟路径");
 
                 // 这几张是「单例」数据表：track@zz / trackLocale@区服 / etc_/itemTable.kml /
                 // etc_/itemTable@区服.xml / zeta_/区服/shop/data/item.kml。
-                // 重复可能有两层：① 同一路径在基础包+补丁包里各有一份；② track_/ 与 track/ 这类不同目录写法
-                // 让同一张表在目录树里出现两次。两种都「照读」，解析出的条目按各自主键归并到
-                // TrackList / kartName / flyingName / NewRider.items 这些 List·Dictionary 里，
-                // 已存在的只补齐缺失字段、不重复追加，因此最终集合里同一份内容只有一条。
-                // tableFiles 只用于统计「哪张表读了几份文件」，便于日志确认数据里是否真有重复。
+                // 同一虚拟路径只读首份；不同路径的同类表仍按条目主键归并。
                 var tableFiles = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
                 void NoteTableFile(string fullName)
@@ -118,9 +109,9 @@ namespace KartRider
                             if (IsTrackDataFile(fullName, $"track@zz"))
                             {
                                 NoteTableFile(fullName);
-                                // 同一路径可能在基础包与补丁包里各有一份：逐份读入，条目按赛道 ID 合并不重复
-                                foreach ((byte[] data, string source) in archives.ReadAllSources(fullName))
+                                if (archives.TryReadFirstSource(fullName) is { } primary)
                                 {
+                                    var (data, source) = primary;
                                     Log.Debug($"{fullName} ← {source}");
                                     using (MemoryStream stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data)))
                                     {
@@ -133,8 +124,9 @@ namespace KartRider
                             if (IsTrackDataFile(fullName, $"trackLocale@{regionCode}"))
                             {
                                 NoteTableFile(fullName);
-                                foreach ((byte[] data, string source) in archives.ReadAllSources(fullName))
+                                if (archives.TryReadFirstSource(fullName) is { } primary)
                                 {
+                                    var (data, source) = primary;
                                     Log.Debug($"{fullName} ← {source}");
                                     using (MemoryStream stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data)))
                                     {
@@ -147,8 +139,9 @@ namespace KartRider
                             if (fullName == "etc_/itemTable.kml")
                             {
                                 NoteTableFile(fullName);
-                                foreach ((byte[] data, string source) in archives.ReadAllSources(fullName))
+                                if (archives.TryReadFirstSource(fullName) is { } primary)
                                 {
+                                    var (data, source) = primary;
                                     Log.Debug($"{fullName} ← {source}");
                                     using (MemoryStream stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data)))
                                     {
@@ -160,8 +153,9 @@ namespace KartRider
                             if (fullName == $"etc_/itemTable@{regionCode}.xml")
                             {
                                 NoteTableFile(fullName);
-                                foreach ((byte[] data, string source) in archives.ReadAllSources(fullName))
+                                if (archives.TryReadFirstSource(fullName) is { } primary)
                                 {
+                                    var (data, source) = primary;
                                     Log.Debug($"{fullName} ← {source}");
                                     using (MemoryStream stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data)))
                                     {
@@ -434,17 +428,6 @@ namespace KartRider
                                     }
                                 }
                             }
-                            if (fullName == $"zeta_/{regionCode}/quest/QuestAutomation.xml" || fullName == $"zeta/{regionCode}/quest/QuestAutomation.xml")
-                            {
-                                Log.Debug(fullName);
-                                byte[] data = packFileInfo.GetData();
-                                using (MemoryStream stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data)))
-                                {
-                                    XmlDocument Quest = new XmlDocument();
-                                    Quest.Load(stream);
-                                    GameSupport.QuestParams = Quest.GetElementsByTagName("QuestItem");
-                                }
-                            }
                             if (fullName == $"zeta_/{regionCode}/quest/kartPassQuestAutomation.xml" || fullName == $"zeta/{regionCode}/quest/kartPassQuestAutomation.xml")
                             {
                                 Log.Debug(fullName);
@@ -504,9 +487,9 @@ namespace KartRider
                             if (fullName == $"zeta_/{regionCode}/shop/data/item.kml")
                             {
                                 NoteTableFile(fullName);
-                                // 基础包与补丁包可能各带一份 item.kml：逐份读入，按 (类别, 道具 ID) 合并去重
-                                foreach ((byte[] data, string source) in archives.ReadAllSources(fullName))
+                                if (archives.TryReadFirstSource(fullName) is { } primary)
                                 {
+                                    var (data, source) = primary;
                                     Log.Debug($"{fullName} ← {source}");
                                     ClientItemRules.Load(data);
                                     ClientItemRules.LogSummary();
@@ -551,10 +534,8 @@ namespace KartRider
                             {
                                 Log.Debug(fullName);
                                 NoteTableFile(fullName);
-                                foreach ((byte[] data, string source) in archives.ReadAllSources(fullName))
-                                {
-                                    BokbulbokPool.Load(data, source);
-                                }
+                                if (archives.TryReadFirstSource(fullName) is { } primary)
+                                    BokbulbokPool.Load(primary.Data, primary.Archive);
                                 BokbulbokPool.LogSummary();
                             }
                             if (fullName == $"zeta_/{regionCode}/engine/kart12TuningData.xml")
@@ -913,10 +894,7 @@ namespace KartRider
                 }
                 if (duplicatedTables > 0)
                 {
-                    string action = LpkResourceManager.ReadDuplicateSources
-                        ? "已全部读入并按条目主键合并去重"
-                        : "ReadDuplicateLpkFiles=false，每张只读第一份（旧行为）";
-                    Log.Warn($"[Data] 单例表：{tableFiles.Count} 张表中 {duplicatedTables} 张存在重复文件（{action}）：{string.Join("；", duplicatedTableNames)}");
+                    Log.Warn($"[Data] 单例表：{tableFiles.Count} 张表中 {duplicatedTables} 张存在重复来源（同路径只读首份）：{string.Join("；", duplicatedTableNames)}");
                 }
                 else
                     Log.Debug($"[Data] 单例表：读入 {tableFiles.Count} 张表，每张只有 1 份文件，未发现重复");
@@ -1370,28 +1348,51 @@ namespace KartRider
         private static int ReadTrackLength(XmlElement track) =>
             int.TryParse(GetAttributeText(track, "length"), out int length) && length > 0 ? length : 0;
 
+        private static void LoadQuestAutomation(LpkResourceManager archives, string region)
+        {
+            GameSupport.QuestParams = null;
+            string path = PreferredZetaPath(archives, $"{region}/quest/QuestAutomation.xml");
+            if (archives.TryReadFirstSource(path) is { } primary)
+            {
+                try
+                {
+                    using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(primary.Data));
+                    var table = new XmlDocument();
+                    table.Load(stream);
+                    GameSupport.QuestParams = table.GetElementsByTagName("QuestItem");
+                }
+                catch (XmlException ex)
+                {
+                    Log.Warn($"[Quest] {path}（{primary.Archive}）解析失败: {ex.Message}");
+                }
+            }
+        }
+
+        private static string PreferredZetaPath(LpkResourceManager archives, string relativePath)
+        {
+            string path = $"zeta_/{relativePath}";
+            return archives.SourceCount(path) > 0 ? path : $"zeta/{relativePath}";
+        }
+
         private static void LoadMissionAttendance(LpkResourceManager archives, string region)
         {
             IEnumerable<XDocument> ReadTables(string fileName)
             {
-                foreach (string prefix in new[] { "zeta_", "zeta" })
+                string path = PreferredZetaPath(archives, $"{region}/loginEvent/missionAttend/{fileName}");
+                if (archives.TryReadFirstSource(path) is { } primary)
                 {
-                    string path = $"{prefix}/{region}/loginEvent/missionAttend/{fileName}";
-                    foreach ((byte[] data, string source) in archives.ReadAllSources(path, includeDuplicates: true))
+                    XDocument document;
+                    try
                     {
-                        XDocument document;
-                        try
-                        {
-                            using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(data));
-                            document = XDocument.Load(stream);
-                        }
-                        catch (XmlException ex)
-                        {
-                            Log.Warn($"[签到] {path}（{source}）解析失败: {ex.Message}");
-                            continue;
-                        }
-                        yield return document;
+                        using var stream = new MemoryStream(GameSupport.NormalizeXmlEncoding(primary.Data));
+                        document = XDocument.Load(stream);
                     }
+                    catch (XmlException ex)
+                    {
+                        Log.Warn($"[签到] {path}（{primary.Archive}）解析失败: {ex.Message}");
+                        yield break;
+                    }
+                    yield return document;
                 }
             }
 
@@ -1472,8 +1473,6 @@ namespace KartRider
                 $"etc_/itemTable@{region}.xml",
                 $"etc_/emblem/emblem@{region}.xml",
                 $"etc_/riderSchool/riderSchoolLocale@{region}.xml",
-                $"zeta_/{region}/quest/QuestAutomation.xml",
-                $"zeta/{region}/quest/QuestAutomation.xml",
                 $"zeta_/{region}/quest/kartPassQuestAutomation.xml",
                 $"zeta/{region}/quest/kartPassQuestAutomation.xml",
                 $"zeta_/{region}/quest/kartPassQuestPreset.xml",
@@ -1549,20 +1548,12 @@ namespace KartRider
             // 并行预解密时多个线程会同时写各自的 key，用并发字典保证线程安全
             private readonly ConcurrentDictionary<string, byte[]> _decoded =
                 new ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-            // 每个来源各自的解密结果（同一路径在多个分包里重复时用）
-            private readonly ConcurrentDictionary<(string Key, int Source), byte[]> _decodedBySource = new();
             private int _requiredCount;
 
             public int ArchiveCount => _archives.Count;
             public int PathCount => _allPaths.Count;
             public int RequiredCount => _requiredCount;
             public IEnumerable<string> AllPaths => _allPaths;
-
-            /// <summary>
-            /// 是否读入同一虚拟路径在多个分包里的所有副本；由 Profile.Setting.ReadDuplicateLpkFiles 控制。
-            /// true = 每份都读、条目按主键合并去重；false = 回到旧行为，只读先装载的那一份。
-            /// </summary>
-            public static bool ReadDuplicateSources { get; set; } = true;
 
             /// <summary>在多个分包里重复出现的虚拟路径数量（同一路径被多个 .lpk 各带一份）。</summary>
             public int DuplicatePathCount { get; private set; }
@@ -1780,61 +1771,30 @@ namespace KartRider
                 if (!_records.TryGetValue(key, out var entries))
                     throw new LpkException("记录不存在: " + key);
 
-                Exception lastError = null;
-                // 先装载的分包优先；记录损坏/解密失败时，回退到其它分包里的同路径记录
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    try
-                    {
-                        byte[] data = ReadSource(key, entries, i);
-                        _decoded[key] = data;
-                        return data;
-                    }
-                    catch (Exception ex)
-                    {
-                        lastError = ex;
-                        Log.Debug($"[Data] {key} 在 {System.IO.Path.GetFileName(entries[i].Archive.Path)} 解密失败：{ex.Message}");
-                    }
-                }
-                throw new LpkException($"{key} 无法解密：{lastError?.Message}");
-            }
-
-            private byte[] ReadSource(string key, List<RecordEntry> entries, int index)
-            {
-                if (_decodedBySource.TryGetValue((key, index), out byte[] cached)) return cached;
-                RecordEntry entry = entries[index];
+                RecordEntry entry = entries[0];
                 using var fs = new FileStream(entry.Archive.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 byte[] data = LpkV4.Extract(fs, entry.Record, entry.Archive.Index.DataBegin,
                     entry.Archive.Digits, entry.Archive.Nonce);
-                _decodedBySource[(key, index)] = data;
+                _decoded[key] = data;
                 return data;
             }
 
             /// <summary>
-            /// 读出该虚拟路径在**所有**分包里的副本（解密失败的来源记日志后跳过），连同来源分包名。
-            /// 同一路径同时存在于基础包与补丁包时，只看第一份会漏掉补丁里的条目；
-            /// 上层拿到多份后按条目主键合并去重即可。
+            /// 读取首份文件和来源分包名；路径不存在或文件无法读取时返回空。
             /// </summary>
-            public List<(byte[] Data, string Archive)> ReadAllSources(string key, bool includeDuplicates = false)
+            public (byte[] Data, string Archive)? TryReadFirstSource(string key)
             {
-                var result = new List<(byte[] Data, string Archive)>();
-                if (key == null || !_records.TryGetValue(key, out List<RecordEntry> entries)) return result;
-                // 设置关掉时回到旧行为：每个虚拟路径只读第一份
-                int count = includeDuplicates || ReadDuplicateSources ? entries.Count : 1;
-                for (int i = 0; i < count; i++)
+                if (key == null || !_records.TryGetValue(key, out List<RecordEntry> entries)) return null;
+                string archiveName = System.IO.Path.GetFileName(entries[0].Archive.Path);
+                try
                 {
-                    string archiveName = System.IO.Path.GetFileName(entries[i].Archive.Path);
-                    try
-                    {
-                        // 只读一份时走 Read()，直接复用预解密缓存
-                        result.Add((count == 1 ? Read(key) : ReadSource(key, entries, i), archiveName));
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Debug($"[Data] {key} 在 {archiveName} 解密失败：{ex.Message}");
-                    }
+                    return (Read(key), archiveName);
                 }
-                return result;
+                catch (Exception ex)
+                {
+                    Log.Debug($"[Data] {key} 在 {archiveName} 读取失败：{ex.Message}");
+                    return null;
+                }
             }
 
             private void AddToTree(string key, Func<byte[]> loader)
