@@ -117,6 +117,7 @@ public static class RoomManager
         }
 
         _rooms.TryRemove(room.RoomId, out _);
+        RoomInvitationStore.RevokeRoom(room.RoomId, room); // 房间销毁：旧邀请不能留给同号新房间
         RoomScore.Clear(room.RoomId);   // 房间销毁：清掉自动计分状态
         Log.Info($"[Room] 房间 {room.RoomId} 已销毁（无玩家/观战者）");
         // 临时诊断（挑战赛排查用）：打印调用栈，定位是谁把空房清掉的

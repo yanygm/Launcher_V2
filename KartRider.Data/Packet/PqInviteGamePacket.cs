@@ -49,6 +49,31 @@ namespace KartRider.Packet
             var parent = ClientManager.GetParent(nickname);
             if (parent != null)
             {
+                // 先登记服务端邀请资格，再原样转发邀请包。只有仍在同一房间、同一会话中的
+                // 邀请人才能签发；目标登录该账号并进入该房间实例时才能使用，成功入座后消费。
+                if (Parent.UserNo != 0 && parent.UserNo != 0 && Parent.UserNo != parent.UserNo)
+                {
+                    int inviterRoomId = RoomManager.TryGetRoomId(Parent.UserNo);
+                    GameRoom room = RoomManager.GetRoom(inviterRoomId);
+                    bool granted = false;
+                    if (room != null)
+                    {
+                        // 与开局/销毁时的撤销使用同一把房间锁，避免刚撤销又登记出一条过期邀请。
+                        lock (room.Sync)
+                        {
+                            granted = !room.Started && ReferenceEquals(RoomManager.GetRoom(room.RoomId), room)
+                                && room.TryFindPlayer(Parent.UserNo, out _, out _, Parent)
+                                && RoomInvitationStore.Grant(Parent.UserNo, parent.UserNo,
+                                    room.RoomId, room, Environment.TickCount64);
+                        }
+                    }
+                    if (granted)
+                    {
+                        Log.Debug($"[Invite] {Parent.Client.Nickname} 邀请 {nickname} 进入房间 {room.RoomId}，"
+                                  + $"资格 {RoomInvitationStore.LifetimeMs / 1000} 秒内有效");
+                    }
+                }
+
                 using (OutPacket outPacket = new OutPacket("PrInviteGamePacket"))
                 {
                     outPacket.WriteBytes(iPacket.ReadBytes(iPacket.Available));

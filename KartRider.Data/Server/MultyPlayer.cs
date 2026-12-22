@@ -1502,6 +1502,8 @@ public static class MultyPlayer
                     favoriteTrack = room.track;
                 }
                 room.Started = true;
+                // 开局后不再允许凭邀请进入；若中途退回等待房间，也必须重新邀请。
+                RoomInvitationStore.RevokeRoom(room.RoomId, room);
             }
             room.StartedPlayerCount = playerCount;
             // 挑战赛三局制：只有「从房间重新开打」才回到第 1 局；中途续局要保留当前局数
@@ -1820,6 +1822,9 @@ public static class MultyPlayer
         // 表现为“进加密房直接提示密码错误、且永远没有输入密码的机会”。
         uint joinerPmap = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.Rider?.pmap ?? 0;
         bool isObserverJoin = joinerPmap == 590 || joinerPmap == 718;
+        // 先占用可能存在的邀请资格，防止同一邀请被并发请求重复使用；入座失败时由 using 释放。
+        using var invitation = room == null ? null
+            : RoomInvitationStore.TryAcquire(Parent.UserNo, room.RoomId, room, Environment.TickCount64);
 
         if (room == null || room.Started)
         {
@@ -1836,16 +1841,19 @@ public static class MultyPlayer
         }
         else if (!isObserverJoin && !string.IsNullOrEmpty(room.LockPwd) && pwd != room.LockPwd)
         {
-            using (OutPacket outPacket = new OutPacket("ChJoinRoomReplyPacket"))
+            if (invitation == null)
             {
-                outPacket.WriteByte(3);
-                outPacket.WriteByte(0);
-                outPacket.WriteByte(0);
-                outPacket.WriteEncByte(room.ModeByte);
-                outPacket.WriteBytes(new byte[5]);
-                Parent.Client.Send(outPacket);
+                using (OutPacket outPacket = new OutPacket("ChJoinRoomReplyPacket"))
+                {
+                    outPacket.WriteByte(3);
+                    outPacket.WriteByte(0);
+                    outPacket.WriteByte(0);
+                    outPacket.WriteEncByte(room.ModeByte);
+                    outPacket.WriteBytes(new byte[5]);
+                    Parent.Client.Send(outPacket);
+                }
+                return;
             }
-            return;
         }
 
         int playerCount = room.GetPlayerCount();
@@ -1866,7 +1874,16 @@ public static class MultyPlayer
             }
             return;
         }
-        else if (room.DuoTeam)
+
+        // 已经成功入座：邀请只能消费一次。即使本次走的是正确密码，也清除可能存在的旧邀请；
+        // 入座失败的分支在上面已经返回，using 会释放占用，邀请在到期前仍可重试。
+        RoomInvitationStore.RevokeUser(Parent.UserNo);
+        if (invitation != null)
+        {
+            Log.Info($"[Invite] {Parent.Client.Nickname} 凭有效邀请加入房间 {roomId}（邀请人 UserNo={invitation.InviterUserNo}）");
+        }
+
+        if (room.DuoTeam)
         {
             uint pmapDuo = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.Rider?.pmap ?? 0;
             if (pmapDuo == 718 || (playerCount < 1 && room.RoomMaster < 8))
