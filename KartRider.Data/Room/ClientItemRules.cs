@@ -42,94 +42,121 @@ public static class ClientItemRules
         public int Probability { get; set; } = 100;
     }
 
-    private static readonly Dictionary<string, short> NameToId = new Dictionary<string, short>(StringComparer.Ordinal)
+    /// <summary>
+    /// 道具别名唯一数据源（按目标 ID 分组）。
+    /// English：客户端内部英文名/兼容别名，构建忽略大小写的精确索引；
+    /// Localized：解析客户端中文 itemEffect 所需的正式名/旧同义词，构建 Ordinal 精确索引。
+    /// 中文别名是运行时兼容数据；行尾中文注释仅用于阅读。
+    /// </summary>
+    private sealed record ItemAliasDefinition(short Id, string[] English, string[] Localized);
+
+    private static readonly ItemAliasDefinition[] ItemAliasDefinitions =
     {
-        ["大魔王"] = 2,
-        ["飞碟"] = 3,
-        ["水苍蝇"] = 4,
-        ["磁铁"] = 5,
-        ["加速器"] = 6,
-        ["导弹"] = 7,
-        ["香蕉"] = 8, ["香蕉皮"] = 8,
-        ["水炸弹"] = 9,
-        ["盾牌"] = 10,
-        ["天使"] = 11,
-        ["电磁波"] = 12, ["解碟"] = 12,
-        ["定时水炸弹"] = 13, ["定时炸弹"] = 13,
-        ["组队加速器"] = 14,
-        ["夺旗模式连发导弹"] = 15,
-        ["幽灵"] = 16, ["隐身"] = 16,
-        ["地雷"] = 17,
-        ["加速盾牌"] = 18,
-        ["夺旗模式投射水炸弹"] = 19,
-        ["棕色水炸弹"] = 20,
-        ["棕色定时水炸弹"] = 21,
-        ["夺旗模式棕色投射水炸弹"] = 22,
-        ["R博士"] = 23,
-        ["警灯"] = 24, ["警笛"] = 24,
-        ["弹性陷阱"] = 25,
-        ["高级飞碟"] = 26,
-        ["毒性水炸弹"] = 27, ["毒水炸弹"] = 27,
-        ["毒性定时水炸弹"] = 28,
-        ["夺旗模式毒性投射水炸弹"] = 29,
-        ["可口可乐"] = 30,
-        ["南瓜加速器"] = 31, ["小猪加速器"] = 31, ["心形加速器"] = 31, ["熊猫加速器"] = 31, ["爱心加速器"] = 31, ["狐尾加速器"] = 31, ["舞狮车加速器"] = 31, ["超级加速器"] = 31, ["驯鹿加速器"] = 31, ["黄金加速器"] = 31, ["龙加速器"] = 31, ["龟龟加速器"] = 31,
-        ["黄金导弹"] = 32,
-        ["追踪导弹"] = 33,
-        ["冰冻水炸弹"] = 34, ["冰冻炸弹"] = 34,
-        ["定时冰冻炸弹"] = 35,
-        ["黄金护盾"] = 36, ["黄金盾牌"] = 36,
-        ["水地雷"] = 37,
-        ["恶魔阿哥"] = 38,
-        ["南瓜水炸弹"] = 44,
-        ["小鸡炸弹"] = 45,
-        ["墨水"] = 46,
-        ["兜网水球"] = 47,
-        ["第一恶魔"] = 59,
-        ["F加速器"] = 60,
-        ["飞行导弹"] = 73,
-        ["雷电水炸弹"] = 74,
-        ["黄金蛋蛋弹"] = 82,
-        ["蛋蛋弹"] = 83,
-        ["青色球"] = 84,
-        ["巨型香蕉"] = 85,
-        ["红色机械导弹"] = 86,
-        ["玻璃加速器"] = 87,
-        ["黄色加速器"] = 98,
-        ["老虎导弹"] = 99, ["黑豹导弹"] = 99,
-        ["特殊幽灵"] = 100,
-        ["老虎幽灵"] = 101,
-        ["糖果导弹"] = 102,
-        ["黄金磁铁"] = 103,
-        ["电磁导弹"] = 104,
-        ["电磁盾牌"] = 106,
-        ["恐龙导弹"] = 107,
-        ["钩爪导弹"] = 108,
-        ["扫描器"] = 109, ["透视镜"] = 109,
-        ["道具锁"] = 110, ["锁"] = 110,
-        ["闪电"] = 111,
-        ["雪精灵"] = 112, ["雪花导弹"] = 112,
-        ["路障"] = 113,
-        ["乌云"] = 114,
-        ["黑云"] = 115,
-        ["像素导弹"] = 117,
-        ["冰冻水苍蝇"] = 118,
-        ["毒性水苍蝇"] = 119,
-        ["定时水炸弹苍蝇"] = 120,
-        ["自爆定时水炸弹苍蝇"] = 121,
-        ["狐尾导弹"] = 126,
-        ["随机导弹"] = 127,
-        ["发条炸弹"] = 129,
-        ["锯齿地雷"] = 130,
-        ["特快导弹"] = 131,
-        ["蜜蜂"] = 132,
-        ["巨无霸"] = 133,
-        ["舞狮车导弹"] = 134,
-        ["龙卷风"] = 135,
-        ["鲨鱼导弹"] = 136,
-        ["符咒"] = 137,
-        ["炫金导弹"] = 139
+        new(2, new[] { "devil" }, new[] { "大魔王" }), // 大魔王
+        new(3, new[] { "ufo" }, new[] { "飞碟" }), // 飞碟
+        new(4, new[] { "waterFly" }, new[] { "水苍蝇" }), // 水苍蝇
+        new(5, new[] { "magnet" }, new[] { "磁铁" }), // 磁铁
+        new(6, new[] { "booster" }, new[] { "加速器" }), // 加速器
+        new(7, new[] { "rocket" }, new[] { "导弹" }), // 导弹
+        new(8, new[] { "banana", "banana2" }, new[] { "香蕉", "香蕉皮" }), // 香蕉皮
+        new(9, new[] { "waterBomb" }, new[] { "水炸弹" }), // 水炸弹
+        new(10, new[] { "shield" }, new[] { "盾牌" }), // 盾牌
+        new(11, new[] { "angel" }, new[] { "天使" }), // 天使
+        new(12, new[] { "emp" }, new[] { "电磁波" }), // 电磁波
+        new(13, new[] { "timeBomb" }, new[] { "定时水炸弹", "定时炸弹" }), // 定时水炸弹
+        new(14, new[] { "teamBooster" }, new[] { "组队加速器" }), // 组队加速器
+        new(15, new[] { "rocket5" }, new[] { "火箭炮" }), // 火箭炮
+        new(16, new[] { "ghost" }, new[] { "幽灵" }), // 幽灵
+        new(17, new[] { "mine" }, new[] { "地雷" }), // 地雷
+        new(18, new[] { "superShield" }, new[] { "超级盾牌" }), // 超级盾牌
+        new(19, new[] { "rollingBomb" }, new[] { "水柱炸弹" }), // 水柱炸弹
+        new(23, new[] { "drrMine" }, new[] { "R博士" }), // R博士
+        new(24, new[] { "siren" }, new[] { "警灯", "警笛" }), // 警灯
+        new(25, new[] { "forceZone" }, new[] { "弹性陷阱" }), // 弹性陷阱
+        new(26, new[] { "areaUfo" }, new[] { "宇宙航母" }), // 宇宙航母
+        new(27, new[] { "infectedBomb", "rollingInfectedBomb" }, new[] { "毒性水炸弹", "毒水炸弹", "捆绑毒性炸弹" }), // 毒性水炸弹 / 捆绑毒性炸弹
+        new(28, new[] { "timeInfectedBomb" }, new[] { "定时毒性水炸弹", "毒性定时水炸弹" }), // 定时毒性水炸弹
+        new(30, new[] { "cokeBomb", "timeCokeBomb", "cokeRocket", "cokeRocketWorldCup" }, new[] { "可口可乐", "可口可乐水炸弹", "可口可乐定时炸弹", "可口可乐导弹" }), // 可口可乐水炸弹 / 可口可乐定时炸弹 / 可口可乐导弹
+        new(31, new[] { "animalBooster" }, new[] { "南瓜加速器", "小猪加速器", "心形加速器", "熊猫加速器", "爱心加速器", "狐尾加速器", "舞狮车加速器", "舞狮加速器", "超级加速器", "驯鹿加速器", "黄金加速器", "龙加速器", "龟龟加速器", "特殊加速器", "喵咪加速器", "猫头鹰加速器", "大头狗加速器", "跑鞋加速器", "金币加速器", "筋斗云加速器", "龙舟加速器", "金猪加速器", "水晶加速器", "碰碰车加速器", "超級加速器", "超级愤怒加速器", "狮王加速器", "凤凰加速器", "神龙加速器" }), // 特殊加速器
+        new(32, new[] { "goldRocket", "goldRocketForBoss" }, new[] { "黄金导弹" }), // 黄金导弹
+        new(33, new[] { "guideRocket" }, new[] { "追踪导弹" }), // 追踪导弹
+        new(34, new[] { "snowBomb" }, new[] { "冰冻水炸弹", "冰冻炸弹" }), // 冰冻水炸弹
+        new(35, new[] { "timeSnowBomb" }, new[] { "定时冰冻水炸弹" }), // 定时冰冻水炸弹
+        new(36, new[] { "goldShield" }, new[] { "黄金护盾", "黄金盾牌" }), // 黄金盾牌
+        new(37, new[] { "waterMine" }, new[] { "水地雷" }), // 水地雷
+        new(38, new[] { "newDevil" }, new[] { "恶魔阿哥" }), // 恶魔阿哥
+        new(44, new[] { "pumpkinBomb" }, new[] { "南瓜水炸弹" }), // 南瓜水炸弹
+        new(45, new[] { "duckMine" }, new[] { "丫丫炸弹" }), // 丫丫炸弹
+        new(46, new[] { "oil" }, new[] { "墨水", "废油弹" }), // 废油弹
+        new(47, new[] { "prisonBomb" }, new[] { "铁网水炸弹" }), // 铁网水炸弹
+        new(59, new[] { "devilFirst" }, new[] { "1号大魔王" }), // 1号大魔王
+        new(60, new[] { "feverBooster" }, new[] { "Fever加速器" }), // Fever加速器
+        new(73, new[] { "straightRocket" }, new[] { "飞行导弹", "巨型导弹" }), // 巨型导弹
+        new(74, new[] { "waterBombForBoss" }, new[] { "电流水炸弹" }), // 电流水炸弹
+        new(77, new[] { "f1PitBooster" }, new[] { "激进加速器" }), // 激进加速器
+        new(81, new[] { "protectShield" }, new[] { "保护盾" }), // 保护盾
+        new(82, new[] { "goldEggMine" }, new[] { "黄金蛋蛋弹" }), // 黄金蛋蛋弹
+        new(83, new[] { "eggMine" }, new[] { "蛋蛋弹" }), // 蛋蛋弹
+        new(84, new[] { "robbersEmp" }, new[] { "电磁脉冲弹" }), // 电磁脉冲弹
+        new(85, new[] { "bigBanana" }, new[] { "巨型香蕉皮", "巨型香蕉" }), // 巨型香蕉皮
+        new(86, new[] { "chaserRocket" }, new[] { "追击导弹" }), // 追击导弹
+        new(87, new[] { "chaserBooster" }, new[] { "复仇加速器" }), // 复仇加速器
+        new(99, new[] { "tigerRocket", "pantherRocket" }, new[] { "老虎导弹", "黑豹导弹" }), // 老虎导弹 / 黑豹导弹
+        new(101, new[] { "tigerGhost" }, new[] { "隐身" }), // 隐身
+        new(102, new[] { "candyRocket" }, new[] { "糖果导弹" }), // 糖果导弹
+        new(103, new[] { "superMagnet" }, new[] { "黄金磁铁" }), // 黄金磁铁
+        new(104, new[] { "lockdownRocket" }, new[] { "电磁导弹" }), // 电磁导弹
+        new(106, new[] { "sirenShield" }, new[] { "防护警灯" }), // 防护警灯
+        new(107, new[] { "dinoEggRocket" }, new[] { "恐龙导弹" }), // 恐龙导弹
+        new(108, new[] { "dinoClawRocket" }, new[] { "恐龙爪牙导弹" }), // 恐龙爪牙导弹
+        new(109, new[] { "scanning" }, new[] { "透视镜" }), // 透视镜
+        new(110, new[] { "slotLock" }, new[] { "道具锁", "锁" }), // 道具锁
+        new(111, new[] { "thunderbolt" }, new[] { "闪电" }), // 闪电
+        new(112, new[] { "snowman" }, new[] { "雪精灵" }), // 雪精灵
+        new(113, new[] { "barricade" }, new[] { "路障" }), // 路障
+        new(114, new[] { "cloud2", "cloud", "rainbowCloud" }, new[] { "乌云" }), // 乌云 / 星云
+        new(115, new[] { "darkCloud", "darkCloud2" }, new[] { "黑云" }), // 黑云
+        new(116, new[] { "rainbowCloud2" }, new[] { "星云" }), // 星云
+        new(117, new[] { "blockRocket" }, new[] { "像素导弹" }), // 像素导弹
+        new(118, new[] { "snowWaterFly" }, new[] { "冰冻水苍蝇" }), // 冰冻水苍蝇
+        new(119, new[] { "infectedWaterFly" }, new[] { "毒性水苍蝇" }), // 毒性水苍蝇
+        new(120, new[] { "waterbombFly" }, new[] { "定时水炸弹苍蝇" }), // 定时水炸弹苍蝇
+        new(126, new[] { "foxTailRocket" }, new[] { "狐尾导弹" }), // 狐尾导弹
+        new(127, new[] { "randomRocket" }, new[] { "随机导弹" }), // 随机导弹
+        new(129, new[] { "springMine" }, new[] { "发条炸弹" }), // 发条炸弹
+        new(130, new[] { "cogWheelMine" }, new[] { "锯齿地雷" }), // 锯齿地雷
+        new(131, new[] { "deliveryRocket" }, new[] { "特快导弹" }), // 特快导弹
+        new(132, new[] { "honeyBee" }, new[] { "蜜蜂" }), // 蜜蜂
+        new(133, new[] { "giantRobot" }, new[] { "巨无霸" }), // 巨无霸
+        new(134, new[] { "lionMaskRocket" }, new[] { "舞狮车导弹" }), // 舞狮车导弹
+        new(135, new[] { "abyssBarricade" }, new[] { "龙卷风" }), // 龙卷风
+        new(137, new[] { "talisman" }, new[] { "符咒" }), // 符咒
+        new(139, new[] { "cashPlusRocket" }, new[] { "炫金导弹" }), // 炫金导弹
     };
+
+    // 两个索引都从上面的唯一定义生成；保留各自匹配语义，不在调用点手工维护第二份名单。
+    private static readonly Dictionary<string, short> EnglishToId = BuildEnglishIndex();
+    private static readonly Dictionary<string, short> LocalizedAliasToId = BuildLocalizedIndex();
+
+    private static Dictionary<string, short> BuildEnglishIndex()
+    {
+        var index = new Dictionary<string, short>(StringComparer.OrdinalIgnoreCase);
+        foreach (ItemAliasDefinition item in ItemAliasDefinitions)
+            foreach (string alias in item.English)
+                if (string.IsNullOrWhiteSpace(alias) || !index.TryAdd(alias, item.Id))
+                    throw new InvalidOperationException($"英文道具别名为空或重复: {alias}");
+        return index;
+    }
+
+    private static Dictionary<string, short> BuildLocalizedIndex()
+    {
+        var index = new Dictionary<string, short>(StringComparer.Ordinal);
+        foreach (ItemAliasDefinition item in ItemAliasDefinitions)
+            foreach (string alias in item.Localized)
+                if (string.IsNullOrWhiteSpace(alias) || !index.TryAdd(alias, item.Id))
+                    throw new InvalidOperationException($"中文道具别名冲突: {alias}");
+        return index;
+    }
 
     private static readonly Dictionary<int, KartRule> Rules = new Dictionary<int, KartRule>();
     /// <summary>读取 transformByKart：各车的“变更/转换”规则（含开箱转换），覆盖文本解析结果。</summary>
@@ -164,7 +191,7 @@ public static class ClientItemRules
             }
             short from = ResolveEnglish(srcName);
             short to = ResolveEnglish(dstName);
-            int prob = int.TryParse((string)el.Attribute("probability"), out int pr) ? pr : 100;
+            int prob = ParseTableProbability((string)el.Attribute("probability"));
             if (from <= 0 || to <= 0 || from == to || prob <= 0)
             {
                 skipped++;
@@ -205,7 +232,7 @@ public static class ClientItemRules
             }
             short from = ResolveEnglish((string)el.Attribute("firedItemIdx"));
             short to = ResolveEnglish((string)el.Attribute("gainItemIdx"));
-            int prob = int.TryParse((string)el.Attribute("probability"), out int pr) ? pr : 100;
+            int prob = ParseTableProbability((string)el.Attribute("probability"));
             if (from <= 0 || to <= 0 || from == to || prob <= 0)
             {
                 continue;
@@ -249,7 +276,7 @@ public static class ClientItemRules
             }
             short from = ResolveEnglish((string)el.Attribute("firingItemIdx"));
             short to = ResolveEnglish((string)el.Attribute("gainItemIdx"));
-            int prob = int.TryParse((string)el.Attribute("probability"), out int pr) ? pr : 100;
+            int prob = ParseTableProbability((string)el.Attribute("probability"));
             // from == to 的条目要丢掉：否则「使用 X 获得 X」等于没生效
             if (from <= 0 || to <= 0 || from == to || prob <= 0)
             {
@@ -299,36 +326,6 @@ public static class ClientItemRules
         }
         return EnglishToId.TryGetValue(name.Trim(), out short id) ? id : (short)0;
     }
-
-    /// <summary>手动指定的道具名 → id（V2KartRules.json 的 itemIds 段），优先于内置表。</summary>
-    /// <summary>客户端规则表里使用的英文道具名 → id（只收录有把握的）。</summary>
-    private static readonly Dictionary<string, short> EnglishToId = new Dictionary<string, short>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["banana"] = 8, ["banana2"] = 8, ["cloud2"] = 114, ["cloud"] = 114,
-        ["shield"] = 10, ["emp"] = 12, ["devil"] = 2, ["guideRocket"] = 33,
-        ["ufo"] = 3, ["barricade"] = 113, ["randomRocket"] = 127, ["rocket"] = 7,
-        ["waterBomb"] = 9, ["waterFly"] = 4, ["thunderbolt"] = 111, ["booster"] = 6,
-        ["magnet"] = 5, ["scanning"] = 109, ["slotLock"] = 110, ["angel"] = 11,
-        ["timeBomb"] = 13, ["siren"] = 24, ["goldRocket"] = 32, ["tigerRocket"] = 99,
-        ["waterMine"] = 37, ["mine"] = 17, ["cokeBomb"] = 30, ["timeCokeBomb"] = 30,
-        ["areaUfo"] = 26,
-        ["animalBooster"] = 31, ["oil"] = 46, ["superMagnet"] = 103, ["lockdownRocket"] = 104,
-        ["goldShield"] = 36, ["bigBanana"] = 85, ["candyRocket"] = 102,
-        ["dinoEggRocket"] = 107, ["foxTailRocket"] = 126, ["eggMine"] = 83,
-        ["goldEggMine"] = 82, ["infectedWaterFly"] = 119, ["waterbombFly"] = 120,
-        ["infectedBomb"] = 27, ["darkCloud"] = 115, ["snowman"] = 112,
-        ["snowBomb"] = 34, ["protectShield"] = 81, ["superShield"] = 18,
-        ["tigerGhost"] = 101, ["rainbowCloud"] = 114, ["rainbowCloud2"] = 116,
-        ["snowWaterFly"] = 118, ["blockRocket"] = 117, ["duckMine"] = 45,
-        ["forceZone"] = 25,
-        ["pumpkinBomb"] = 44, ["darkCloud2"] = 115, ["timeInfectedBomb"] = 28,
-        ["timeSnowBomb"] = 35, ["honeyBee"] = 132, ["talisman"] = 137,
-        ["dinoClawRocket"] = 108, ["lionMaskRocket"] = 134, ["springMine"] = 129,
-        ["newDevil"] = 38, ["pantherRocket"] = 99,
-        ["cokeRocket"] = 30, ["cokeRocketWorldCup"] = 30, ["prisonBomb"] = 47,
-        ["goldRocketForBoss"] = 32, ["deliveryRocket"] = 131, ["abyssBarricade"] = 135,
-        ["cogWheelMine"] = 130, ["rollingBomb"] = 19, ["rollingInfectedBomb"] = 27
-    };
 
     /// <summary>客户端表里存在、但实际没有对应道具的名字（不参与统计“跳过”）。</summary>
     private static readonly HashSet<string> IgnoredEnglish = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -564,19 +561,32 @@ public static class ClientItemRules
             }
 
             // 将 X 变更为 Y / 获得 X 变更为 Y
-            if (clause.Contains("变更为") || clause.Contains("转换为") || clause.Contains("变为"))
+            // 老文案会用“转换成”或“强化成为/强化为 X加速器”。只在目标解析为31（车辆专属加速器）
+            // 时补认：其余带“转换成”的标准道具转换已由权威的 transformByKart 表提供，
+            // 不能再生成一条不同概率的文本规则。
+            string exclusiveBoosterMarker = clause.Contains("强化成为") ? "强化成为"
+                : clause.Contains("强化为") ? "强化为"
+                : clause.Contains("转换成") ? "转换成" : "";
+            bool boostsToExclusiveAccelerator = exclusiveBoosterMarker.Length > 0
+                && ResolveNamesIn(After(clause, exclusiveBoosterMarker)).Contains((short)31);
+            if (clause.Contains("变更为") || clause.Contains("转换为") || boostsToExclusiveAccelerator || clause.Contains("变为"))
             {
-                string marker = clause.Contains("变更为") ? "变更为" : clause.Contains("转换成") ? "转换为" : clause.Contains("转换为") ? "转换为" : "变为";
+                string marker = boostsToExclusiveAccelerator ? exclusiveBoosterMarker
+                    : clause.Contains("变更为") ? "变更为" : clause.Contains("转换为") ? "转换为" : "变为";
                 int idx = clause.IndexOf(marker, StringComparison.Ordinal);
                 string fromPart = LeftOfLastItem(clause.Substring(0, idx));
                 string toPart = After(clause, marker);
+                // 只对本分支新补认的专属加速器几率生效，保持既有标准道具文本规则的行为不变。
+                int exclusiveBoosterProbability = boostsToExclusiveAccelerator
+                    ? (clause.Contains("一定几率") || clause.Contains("一定的概率") ? 30 : ExtractProbability(clause))
+                    : 100;
                 foreach (short from in ResolveNamesIn(fromPart))
                 {
                     foreach (short to in ResolveNamesIn(toPart))
                     {
                         if (from != to && rule.Convert.All(r => r.From != from || r.To != to))
                         {
-                            rule.Convert.Add(new Rule { From = from, To = to, Probability = 100 });
+                            rule.Convert.Add(new Rule { From = from, To = to, Probability = exclusiveBoosterProbability });
                             any = true;
                             ruleCount++;
                         }
@@ -653,11 +663,11 @@ public static class ClientItemRules
         {
             return result;
         }
-        foreach (string name in NameToId.Keys.OrderByDescending(n => n.Length))
+        foreach (string name in LocalizedAliasToId.Keys.OrderByDescending(n => n.Length))
         {
             if (text.Contains(name))
             {
-                short id = NameToId[name];
+                short id = LocalizedAliasToId[name];
                 if (id > 0 && !result.Contains(id))
                 {
                     result.Add(id);
@@ -711,16 +721,16 @@ public static class ClientItemRules
     /// <summary>取"变更为"之前最后一个道具名开始的片段。</summary>
     private static string LeftOfLastItem(string text)
     {
-        int best = -1;
-        foreach (string name in NameToId.Keys)
+        // 先按长度从长到短认领片段，已被长名称覆盖的短名（如“超级盾牌”里的“盾牌”）不能再移动左边界。
+        var hits = new List<(int Start, int Length)>();
+        foreach (string name in LocalizedAliasToId.Keys.OrderByDescending(n => n.Length))
         {
             int idx = text.LastIndexOf(name, StringComparison.Ordinal);
-            if (idx > best)
-            {
-                best = idx;
-            }
+            if (idx < 0) continue;
+            if (hits.Any(hit => idx >= hit.Start && idx + name.Length <= hit.Start + hit.Length)) continue;
+            hits.Add((idx, name.Length));
         }
-        return best < 0 ? text : text.Substring(best);
+        return hits.Count == 0 ? text : text.Substring(hits.Max(hit => hit.Start));
     }
 
     private static KartRule Parse(int kartId, string effect)
@@ -840,7 +850,7 @@ public static class ClientItemRules
     private static short Resolve(string name)
     {
         string key = name.Trim();
-        if (NameToId.TryGetValue(key, out short id))
+        if (LocalizedAliasToId.TryGetValue(key, out short id))
         {
             return id;
         }
@@ -860,6 +870,17 @@ public static class ClientItemRules
             }
         }
         return ids;
+    }
+
+    /// <summary>规则表的 probability 可能是单值或逗号多值；多值时取最后一项（如 50,80 → 80）。</summary>
+    private static int ParseTableProbability(string raw, int fallback = 100)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return fallback;
+        }
+        string[] parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Length > 0 && int.TryParse(parts[^1], out int last) ? last : fallback;
     }
 
     private static int ParseProbability(string word)
