@@ -23,6 +23,8 @@ internal static class MissionAttendance
     {
         public DateTime SignedAt { get; set; }
         public uint Stock { get; set; }
+        // null 是旧版单奖励记录；0 是新版已签到但没有额外奖励。
+        public uint? BonusStock { get; set; }
         public int Progress { get; set; }
         public DateTime MissionCompletedAt { get; set; }
     }
@@ -78,8 +80,12 @@ internal static class MissionAttendance
     internal static void WriteDetail(uint userNo, int action, int requested, OutPacket packet, DateTime now)
     {
         Event activity = GetCurrentEvent(now);
-        uint stock = activity != null && action == 1 ? Sign(userNo, activity, requested, now) : 0;
-        List<Entry> entries = activity == null ? new() : QuestProgress.ReadAttendance(userNo, activity.Key);
+        (uint stock, List<Entry> entries) = activity == null ? (0u, new List<Entry>())
+            : QuestProgress.UpdateAttendance(userNo, activity.Key, (history, rewards) =>
+            {
+                RestoreMissingNormalRewards(activity, history, rewards);
+                return action == 1 ? Sign(activity, history, rewards, requested, now) : 0u;
+            });
         bool canSign = activity != null && entries.Count < activity.Rewards.Length
             && (entries.Count == 0 || entries[^1].SignedAt.Date < now.Date);
         packet.WriteInt(action == 1 ? 1 : 0);
@@ -99,7 +105,8 @@ internal static class MissionAttendance
             WriteEntry(packet, activity, number, new Entry
             {
                 SignedAt = now,
-                Stock = SelectStock(activity.Rewards[number - 1], entries.LastOrDefault())
+                Stock = activity.Rewards[number - 1].NormalStock,
+                BonusStock = EligibleBonus(activity.Rewards[number - 1], entries.LastOrDefault())
             }, claimed: false);
         }
 
@@ -144,33 +151,58 @@ internal static class MissionAttendance
         packet.WriteDateTime(entry.MissionCompletedAt);
         packet.WriteByte(claimed ? (byte)1 : (byte)0);
         packet.WriteUInt(entry.Stock);
-        packet.WriteByte(0);
-        packet.WriteInt(-1);
+        uint bonus = entry.BonusStock.GetValueOrDefault();
+        packet.WriteByte(claimed && bonus != 0 ? (byte)1 : (byte)0);
+        if (bonus == 0) packet.WriteInt(-1);
+        else packet.WriteUInt(bonus);
         packet.WriteByte(4);
     }
 
-    private static uint Sign(uint userNo, Event activity, int requested, DateTime now) =>
-        QuestProgress.SignAttendance(userNo, activity.Key, entries =>
-        {
-            Entry last = entries.LastOrDefault();
-            if (last != null && last.SignedAt.Date >= now.Date)
-                return last.SignedAt.Date == now.Date && requested == entries.Count ? last.Stock : 0;
-            int next = entries.Count + 1;
-            if (next != requested || next > activity.Rewards.Length) return 0;
-            uint stock = SelectStock(activity.Rewards[next - 1], last);
-            if (!Stock.TryGet(stock, out var items) || items == null
-                || !items.Any(item => !ItemBlacklist.IsBlocked(item.itemCatId, item.itemId)))
-            {
-                Log.Warn($"[签到] 第 {activity.Id} 期第 {next} 档没有可发放的商品数据：stockId={stock}");
-                return 0;
-            }
-            entries.Add(new Entry { SignedAt = now, Stock = stock });
-            return stock;
-        });
+    private static uint Sign(Event activity, List<Entry> entries, List<uint> rewards, int requested, DateTime now)
+    {
+        Entry last = entries.LastOrDefault();
+        if (last != null && last.SignedAt.Date >= now.Date)
+            return last.SignedAt.Date == now.Date && requested == entries.Count ? last.Stock : 0;
+        int next = entries.Count + 1;
+        if (next != requested || next > activity.Rewards.Length) return 0;
 
-    private static uint SelectStock(Reward reward, Entry previous) =>
-        reward.UpgradeStock != 0 && previous != null && previous.MissionCompletedAt != DateTime.MinValue
-            ? reward.UpgradeStock : reward.NormalStock;
+        Reward reward = activity.Rewards[next - 1];
+        uint bonus = EligibleBonus(reward, last);
+        if (!CanGrant(reward.NormalStock) || (bonus != 0 && !CanGrant(bonus)))
+        {
+            Log.Warn($"[签到] 第 {activity.Id} 期第 {next} 档商品不可发放：普通={reward.NormalStock}，额外={bonus}");
+            return 0;
+        }
+
+        rewards.Add(reward.NormalStock);
+        if (bonus != 0) rewards.Add(bonus);
+        entries.Add(new Entry { SignedAt = now, Stock = reward.NormalStock, BonusStock = bonus });
+        return reward.NormalStock;
+    }
+
+    private static void RestoreMissingNormalRewards(Event activity, List<Entry> entries, List<uint> rewards)
+    {
+        for (int i = 1; i < Math.Min(entries.Count, activity.Rewards.Length); i++)
+        {
+            Entry entry = entries[i];
+            if (entry.BonusStock.HasValue) continue;
+
+            Reward reward = activity.Rewards[i];
+            uint bonus = EligibleBonus(reward, entries[i - 1]);
+            // 旧版完成任务后只存并发放额外奖励，已入箱或已领取都不再重发。
+            if (bonus == 0 || entry.Stock != bonus || !CanGrant(reward.NormalStock)) continue;
+            rewards.Add(reward.NormalStock);
+            entry.Stock = reward.NormalStock;
+            entry.BonusStock = bonus;
+        }
+    }
+
+    private static uint EligibleBonus(Reward reward, Entry previous) =>
+        previous != null && previous.MissionCompletedAt != DateTime.MinValue ? reward.UpgradeStock : 0;
+
+    private static bool CanGrant(uint stock) =>
+        Stock.TryGet(stock, out var items) && items != null
+        && items.Any(item => !ItemBlacklist.IsBlocked(item.itemCatId, item.itemId));
 
     internal static bool RecordFinish(Event activity, Dictionary<string, List<Entry>> attendance, string nickname,
         DateTime now, int trackLength)

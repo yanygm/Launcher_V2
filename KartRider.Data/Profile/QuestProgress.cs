@@ -287,9 +287,6 @@ internal static class QuestProgress
     internal static void CollectCompetitiveRewards(uint userNo) =>
         ReadProgress(userNo, issueCompetitiveRewards: true);
 
-    internal static List<MissionAttendance.Entry> ReadAttendance(uint userNo, string eventKey) =>
-        ReadProgress(userNo).Attendance.GetValueOrDefault(eventKey) ?? new();
-
     internal static OnlineTimeEvent.Progress UpdateOnlineTime(uint userNo, OnlineTimeEvent.Activity activity, long elapsed) =>
         UpdateOnlineTime(userNo, activity, elapsed, null, out _);
 
@@ -343,7 +340,8 @@ internal static class QuestProgress
         }
     }
 
-    internal static uint SignAttendance(uint userNo, string eventKey, Func<List<MissionAttendance.Entry>, uint> sign)
+    internal static (uint Stock, List<MissionAttendance.Entry> Entries) UpdateAttendance(uint userNo, string eventKey,
+        Func<List<MissionAttendance.Entry>, List<uint>, uint> update)
     {
         lock (ProgressLock)
         {
@@ -351,24 +349,24 @@ internal static class QuestProgress
             try
             {
                 string path = GetPath(userNo);
-                if (path == null) return 0;
+                if (path == null) return (0, new());
                 var progress = Load(path);
                 if (!progress.Attendance.TryGetValue(eventKey, out var entries))
                     progress.Attendance[eventKey] = entries = new List<MissionAttendance.Entry>();
-                int previous = entries.Count;
-                uint stock = sign(entries);
-                if (stock != 0 && entries.Count > previous)
+                var rewards = new List<uint>();
+                uint stock = update(entries, rewards);
+                if (rewards.Count > 0)
                 {
-                    QueueStock(progress, stock);
+                    foreach (uint reward in rewards) QueueStock(progress, reward);
                     Save(path, progress);
-                    Log.Info($"[签到] {nickname} {eventKey} 第 {entries.Count} 次签到，奖励 {stock} 已入箱");
+                    Log.Info($"[签到] {nickname} {eventKey} 奖励入箱：{string.Join(", ", rewards)}");
                 }
-                return stock;
+                return (stock, entries);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 Log.Warn($"[签到] {nickname} 保存签到失败: {ex.Message}");
-                return 0;
+                return (0, ReadProgress(userNo).Attendance.GetValueOrDefault(eventKey) ?? new());
             }
         }
     }
