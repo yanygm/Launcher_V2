@@ -44,6 +44,12 @@ namespace KartRider
         [STAThread]
         private static async Task Main(string[] args)
         {
+            if (args.Length > 0 && string.Equals(args[0], "/apply-update", StringComparison.OrdinalIgnoreCase))
+            {
+                Update.ApplyPendingUpdate(args);
+                return;
+            }
+
             // 分配控制台
             AllocConsole();
 
@@ -68,14 +74,10 @@ namespace KartRider
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             SetAdaptiveConsoleEncoding();
 
-            // 自更新后由新实例启动：清理旧版本备份文件，随后继续正常主流程
-            bool isUpdatedRestart = args != null && args.Length > 0 && string.Equals(args[0], "/updated", StringComparison.OrdinalIgnoreCase);
-            if (isUpdatedRestart)
-            {
-                Update.CleanupOldVersion();
-            }
+            // 自更新重启后跳过本轮检查；主窗口成功打开时再清理旧版备份。
+            bool isUpdatedRestart = args.Length > 0 && string.Equals(args[0], "/updated", StringComparison.OrdinalIgnoreCase);
 
-            if (args != null && args.Length > 0 && !isUpdatedRestart)
+            if (args.Length > 0 && !isUpdatedRestart)
             {
                 RhoPacker.PackTool(args);
             }
@@ -88,7 +90,8 @@ namespace KartRider
                 OnlineTimeEvent.LoadConfig(FileName.OnlineTimeEvent_LoadFile);
                 ClientItemRules.SetEnabled(!noKartRules);
                 // 检查更新：AutoUpdate 开启时静默更新，关闭时弹窗提示
-                await Update.UpdateDataAsync(ProfileService.SettingConfig.AutoUpdate);
+                if (!isUpdatedRestart && await Update.UpdateDataAsync(ProfileService.SettingConfig.AutoUpdate))
+                    return;
                 string TCGame = "HKEY_CURRENT_USER\\Software\\TCGame\\kart";
                 string RootDirectory = (string)Registry.GetValue(TCGame, "gamepath", null);
                 if (File.Exists(FileName.pinFile) && File.Exists(FileName.KartRider))
@@ -183,6 +186,8 @@ namespace KartRider
                     Launcher.KartRider = KartRider;
                     Launcher.pinFile = pinFile;
                     Launcher.pinFileBak = pinFileBak;
+                    if (isUpdatedRestart)
+                        StartLauncher.Shown += (_, _) => Update.CleanupOldVersion(args);
                     Application.Run(StartLauncher);
                 }
             }

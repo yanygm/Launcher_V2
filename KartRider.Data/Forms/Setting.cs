@@ -11,8 +11,6 @@ namespace KartRider
     {
         public string[] AiSpeed = new string[] { "简单", "困难", "地狱" };
 
-        public string[] urls = new string[] { "https://v6.gh-proxy.org/", "https://gh-proxy.com/", "https://cdn.gh-proxy.org/", "https://ghproxy.net/", "https://git.myany.uk/", "" };
-
         public Setting()
         {
             InitializeComponent();
@@ -72,18 +70,12 @@ namespace KartRider
             {
                 AiSpeed_comboBox.Items.Add(key);
             }
-            foreach (string key in urls)
-            {
-                Proxy_comboBox.Items.Add(key);
-            }
             Speed_comboBox.Text = SpeedType.speedNames[ProfileService.SettingConfig.Version].FirstOrDefault(x => x.Value == ProfileService.SettingConfig.SpeedType).Key;
             Speed_comboBox.SelectedIndexChanged += Speed_comboBox_SelectedIndexChanged;
             Version_comboBox.Text = ProfileService.SettingConfig.Version;
             Version_comboBox.SelectedIndexChanged += Version_comboBox_SelectedIndexChanged;
             AiSpeed_comboBox.Text = ProfileService.SettingConfig.AiSpeedType;
             AiSpeed_comboBox.SelectedIndexChanged += AiSpeed_comboBox_SelectedIndexChanged;
-            Proxy_comboBox.Text = ProfileService.SettingConfig.Proxy;
-            Proxy_comboBox.SelectedIndexChanged += Proxy_comboBox_SelectedIndexChanged;
         }
 
         private void Version_comboBox_SelectedIndexChanged(object sender, EventArgs e)
@@ -147,21 +139,5 @@ namespace KartRider
             }
         }
 
-        private void Proxy_comboBox_SelectedIndexChanged(object sender, EventArgs e)
-        {
-            if (Proxy_comboBox.SelectedItem != null)
-            {
-                string selectedProxy = Proxy_comboBox.SelectedItem.ToString();
-                if (urls.Contains(selectedProxy))
-                {
-                    ProfileService.SettingConfig.Proxy = selectedProxy;
-                    ProfileService.SaveSettings();
-                }
-                else
-                {
-                    Log.Info($"Invalid Proxy type selected.");
-                }
-            }
-        }
     }
 }

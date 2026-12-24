@@ -8,8 +8,6 @@ namespace KartRider
     {
         private void InitializeComponent()
         {
-            Proxy_comboBox = new ComboBox();
-            Proxy_label = new Label();
             AiSpeed_comboBox = new ComboBox();
             AiSpeed_label = new Label();
             Speed_comboBox = new ComboBox();
@@ -135,25 +133,6 @@ namespace KartRider
             AiSpeed_label.Size = new System.Drawing.Size(30, 12);
             AiSpeed_label.Text = "Ai速度:";
             // 
-            // Proxy_comboBox
-            // 
-            Proxy_comboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            Proxy_comboBox.ForeColor = System.Drawing.Color.Red;
-            Proxy_comboBox.FormattingEnabled = true;
-            Proxy_comboBox.Location = new System.Drawing.Point(68, 194);
-            Proxy_comboBox.Name = "Proxy_comboBox";
-            Proxy_comboBox.Size = new System.Drawing.Size(114, 23);
-            Proxy_comboBox.TabIndex = 7;
-            // 
-            // Proxy_label
-            // 
-            Proxy_label.AutoSize = true;
-            Proxy_label.ForeColor = System.Drawing.Color.Blue;
-            Proxy_label.Location = new System.Drawing.Point(19, 198);
-            Proxy_label.Name = "Proxy_label";
-            Proxy_label.Size = new System.Drawing.Size(30, 12);
-            Proxy_label.Text = "代理:";
-            // 
             // NgsOn
             // 
             NgsOn.AutoSize = true;
@@ -216,8 +195,6 @@ namespace KartRider
             Controls.Add(Version_label);
             Controls.Add(AiSpeed_comboBox);
             Controls.Add(AiSpeed_label);
-            Controls.Add(Proxy_comboBox);
-            Controls.Add(Proxy_label);
             Controls.Add(NgsOn);
             Controls.Add(SoloRank);
             Controls.Add(EnableMod);
@@ -242,7 +219,6 @@ namespace KartRider
         private ComboBox Speed_comboBox;
         private ComboBox Version_comboBox;
         private ComboBox AiSpeed_comboBox;
-        private ComboBox Proxy_comboBox;
         private CheckBox NgsOn;
         private CheckBox SoloRank;
         private CheckBox EnableMod;
@@ -253,6 +229,5 @@ namespace KartRider
         private Label Speed_label;
         private Label Version_label;
         private Label AiSpeed_label;
-        private Label Proxy_label;
     }
 }

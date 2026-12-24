@@ -1,366 +1,282 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Reflection;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
-using Profile;
 using KartRider.Logging;
 
 namespace KartRider
 {
     class Update
     {
-        public static string owner = "yanygm";
-        public static string repo = "Launcher_V2";
-        static string name;
-        static string filePath;
+        private const string DownloadRoot = "https://raw.githubusercontent.com/yanygm/Launcher_V2/web/";
+        private const string DownloadName = "Launcher.exe";
+        private const string StagedFile = "Launcher.new.exe";
+        private const string WorkerFile = "LauncherUpdater.exe";
+        private const string BackupFile = "Launcher.previous.exe";
 
         public static async Task<bool> UpdateDataAsync(bool silent = false)
         {
-            filePath = JsonHelper.GetFilePath();
-            Log.Info($"当前程序路径: " + filePath);
-            name = Path.GetFileName(filePath);
-            // 计算文件的SHA256哈希值
-            string sha256Hash = "sha256:" + CalculateSHA256(filePath);
-            Log.Info($"当前程序SHA256: " + sha256Hash);
-            string Update_Folder = Path.Combine(Path.GetDirectoryName(filePath), "Update");
-            string Update_File = Path.Combine(Update_Folder, name);
-            Log.Info($"开始读取GitHub Releases API数据...");
-            Log.Info($"==============================");
+            string executable = Environment.ProcessPath;
+            // 只自更新发布的单文件 EXE，避免把开发构建的 DLL 或 dotnet.exe 替换掉。
+            if (string.IsNullOrEmpty(executable)
+                || !string.Equals(executable, JsonHelper.GetFilePath(), StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(Path.GetExtension(executable), ".exe", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string staging = null;
+            bool handedOff = false;
             try
             {
-                // 2. 创建HttpClient（设置User-Agent，避免GitHub API拒绝请求）
-                using var httpClient = new HttpClient();
-                httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("GitHubReleaseParser/1.0"); // GitHub要求必须设置User-Agent
-                httpClient.Timeout = TimeSpan.FromSeconds(10); // 设置10秒超时
-
-                // 3. 发送GET请求获取API响应
-                var response = await httpClient.GetAsync($"https://api.github.com/repos/{owner}/{repo}/releases/latest");
-                response.EnsureSuccessStatusCode(); // 若状态码不是200-299，抛出异常（如404、500）
-
-                // 4. 读取响应内容并反序列化为C#对象
-                var jsonContent = await response.Content.ReadAsStringAsync();
-                var releaseData = JsonSerializer.Deserialize<GitHubReleaseRoot>(jsonContent,
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); // 忽略JSON字段大小写（适配API的camelCase）
-
-                // 5. 筛选name="Launcher.exe"的资产
-                if (releaseData?.Assets == null || releaseData.Assets.Length == 0)
+                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                client.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true };
+                string md5 = await ReadDigestAsync(client, DownloadName + ".md5", 32);
+                if (HashFile(executable, md5: true) == md5)
                 {
-                    Log.Info($"错误：API返回的资产列表为空");
+                    Log.Info("当前启动器已是最新版本。");
                     return false;
                 }
 
-                var launcherExeAsset = Array.Find(releaseData.Assets, asset =>
-                    string.Equals(asset.name, name, StringComparison.OrdinalIgnoreCase)); // 忽略文件名大小写
-
-                // 6. 输出结果
-                if (launcherExeAsset != null)
-                {
-                    Log.Info($"找到目标文件：" + name);
-                    Log.Info($"Digest: {launcherExeAsset.digest}");
-                    Log.Info($"Browser_Download_Url: {launcherExeAsset.browser_download_url}");
-                    Log.Info($"更新说明: \n{releaseData.body}");
-                    Log.Info($"==============================");
-                    if (launcherExeAsset.digest != sha256Hash)
-                    {
-                        // 非静默模式（AutoUpdate 关闭）：先弹窗询问，用户确认后才开始下载
-                        if (!silent)
-                        {
-                            DialogResult result = MessageBox.Show(
-                                "发现新版本，是否立即更新？\n\n更新过程中启动器会短暂关闭，完成后将自动重新打开。",
-                                "发现新版本",
-                                MessageBoxButtons.YesNo,
-                                MessageBoxIcon.Question);
-
-                            if (result != DialogResult.Yes)
-                            {
-                                Log.Info($"用户取消更新，保留当前版本");
-                                return false;
-                            }
-                        }
-
-                        try
-                        {
-                            // 选择下载地址：CN 地区优先使用代理，否则直连
-                            string downloadUrl = launcherExeAsset.browser_download_url;
-                            var ipInfo = await GetCountryAsync();
-                            string country = ipInfo == null ? "" : ipInfo.Country;
-                            if (country != "" && country == "CN")
-                            {
-                                ProfileService.LoadSettings();
-                                string url2 = ProfileService.SettingConfig.Proxy + launcherExeAsset.browser_download_url;
-                                if (ProfileService.SettingConfig.Proxy == "https://gh-proxy.com/")
-                                {
-                                    url2 = ProfileService.SettingConfig.Proxy + launcherExeAsset.browser_download_url.Replace("https://", "");
-                                }
-                                if (await GetUrl(url2))
-                                {
-                                    downloadUrl = url2;
-                                }
-                            }
-
-                            int threadCount = 1; // 可根据需要调整线程数
-                            var downloader = new MultiThreadedDownloader(downloadUrl, Update_File, threadCount);
-                            var downloadResult = await downloader.StartDownloadAsync();
-                            if (downloadResult)
-                            {
-                                return ConfirmAndApplyUpdate(Update_File, launcherExeAsset.digest);
-                            }
-                            return downloadResult;
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Info($"下载过程中出现错误: {ex.Message}");
-                            return false;
-                        }
-                    }
-                    else
-                    {
-                        Log.Info($"当前已是最新版本，无需更新。");
-                        return false;
-                    }
-                }
-                else
-                {
-                    Log.Info($"未找到名称为\"" + name + "\"的文件");
+                string sha256 = await ReadDigestAsync(client, DownloadName + ".sha256?v=" + md5, 64);
+                if (!silent && MessageBox.Show(
+                    "发现新版本，是否立即更新？\n\n下载校验通过后，启动器将关闭并自动重新打开。",
+                    "发现新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                     return false;
-                }
-                return false;
-            }
-            catch (HttpRequestException ex)
-            {
-                Log.Info($"网络请求错误：{ex.Message}");
-                Log.Info($"可能原因：API地址无效、网络断开、GitHub API限流");
-                return false;
-            }
-            catch (JsonException ex)
-            {
-                Log.Info($"JSON反序列化错误：{ex.Message}");
-                Log.Info($"可能原因：API返回格式异常");
-                return false;
-            }
-            catch (Exception ex)
-            {
-                Log.Info($"未知错误：{ex.Message}");
-                return false;
-            }
-        }
 
-        /// <summary>
-        /// 校验下载文件的完整性，并应用更新。
-        /// 用户确认已在进行下载之前完成；不在后台静默替换自身——
-        /// "下载后自动执行替换脚本并自杀"会被行为检测（PDM）判为恶意自更新。
-        /// </summary>
-        /// <param name="updateFilePath">下载到本地的更新文件路径</param>
-        /// <param name="expectedDigest">GitHub 公布的 sha256:xxxx 摘要</param>
-        /// <returns>是否已应用更新</returns>
-        private static bool ConfirmAndApplyUpdate(string updateFilePath, string expectedDigest)
-        {
-            try
-            {
-                // 1. 校验下载文件的 SHA256 与官方发布的 digest 一致，防止下载到损坏或被篡改的文件
-                string actualHash = "sha256:" + CalculateSHA256(updateFilePath);
-                if (!string.Equals(actualHash, expectedDigest, StringComparison.OrdinalIgnoreCase))
+                string originalSha256 = HashFile(executable);
+                staging = Path.Combine(Path.GetDirectoryName(executable), "Update", Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(staging);
+                string candidate = Path.Combine(staging, StagedFile);
+                using (var downloadTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+                using (var response = await client.GetAsync(DownloadRoot + DownloadName + "?v=" + sha256,
+                    HttpCompletionOption.ResponseHeadersRead, downloadTimeout.Token))
                 {
-                    Log.Info($"校验失败：下载文件的哈希与官方发布不一致，已取消更新");
-                    return false;
+                    response.EnsureSuccessStatusCode();
+                    using var output = File.Create(candidate);
+                    await response.Content.CopyToAsync(output, downloadTimeout.Token);
                 }
 
-                // 2. 校验通过后执行替换
-                ApplyUpdate(updateFilePath);
+                if (HashFile(candidate, md5: true) != md5 || HashFile(candidate) != sha256)
+                    throw new IOException("下载文件与 web 分支公布的校验值不一致，请稍后重试。");
+
+                string worker = Path.Combine(staging, WorkerFile);
+                File.Copy(executable, worker);
+                using var current = Process.GetCurrentProcess();
+                using var updater = StartExecutable(worker, staging, "/apply-update", Path.GetFileName(executable),
+                    originalSha256, sha256, current.Id.ToString(), current.StartTime.ToUniversalTime().Ticks.ToString());
+                handedOff = true;
                 return true;
             }
             catch (Exception ex)
             {
-                Log.Info($"应用更新时出错: {ex.Message}");
+                Log.Warn($"启动器更新未完成：{ex.Message}");
                 return false;
+            }
+            finally
+            {
+                if (!handedOff && staging != null)
+                    TryDeleteStaging(staging);
             }
         }
 
-        /// <summary>
-        /// 应用更新：采用"重命名替换"方案，不使用 bat 脚本、不自杀、不删除自身文件，
-        /// 以避免 PDM 行为检测（自删/替换/销毁目录/强制终止进程属于高危特征）。
-        /// Windows 允许重命名正在运行的映像文件，因此：
-        ///   1. 将运行中的自身 exe 重命名为 *.old
-        ///   2. 将下载的新 exe 移入主路径
-        ///   3. 清理更新目录（托管 API，不经过 cmd）
-        ///   4. 启动新版本（携带 /updated 参数，由新实例清理 *.old 备份）
-        /// </summary>
-        /// <param name="Update_FilePath">下载到本地的更新文件路径</param>
-        /// <returns>是否已应用更新</returns>
-        public static bool ApplyUpdate(string Update_FilePath)
+        public static void ApplyPendingUpdate(string[] args)
         {
+            string worker = Environment.ProcessPath;
+            if (args.Length != 6 || !string.Equals(Path.GetFileName(worker), WorkerFile, StringComparison.OrdinalIgnoreCase)
+                || args[1] != Path.GetFileName(args[1])
+                || !string.Equals(Path.GetExtension(args[1]), ".exe", StringComparison.OrdinalIgnoreCase)
+                || !IsHexDigest(args[2], 64) || !IsHexDigest(args[3], 64)
+                || !int.TryParse(args[4], out int parentId) || !long.TryParse(args[5], out long parentStart))
+                return;
+
+            string staging = Path.GetDirectoryName(worker);
+            string updateRoot = Path.GetDirectoryName(staging);
+            if (!Guid.TryParseExact(Path.GetFileName(staging), "N", out _)
+                || !string.Equals(Path.GetFileName(updateRoot), "Update", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            string directory = Path.GetDirectoryName(updateRoot);
+            string executable = Path.Combine(directory, args[1]);
+            string candidate = Path.Combine(staging, StagedFile);
+            string backup = Path.Combine(staging, BackupFile);
+            Log.Init(Path.Combine(directory, "Logs"), LogLevel.Info, packetTrace: false, announce: false);
+
+            if (!WaitForExit(parentId, 30_000, parentStart))
+            {
+                Log.Warn("旧启动器尚未退出，已取消替换。");
+                return;
+            }
+
             try
             {
-                string oldFile = filePath + ".old";
-                string updateFolder = Path.GetDirectoryName(Update_FilePath);
-
-                // 1. 重命名运行中的自身（若残留旧备份先清理）
-                if (File.Exists(oldFile))
+                using var updateLock = OpenUpdateLock(Path.Combine(updateRoot, args[1] + ".lock"));
+                if (HashFile(executable) != args[2])
                 {
-                    File.Delete(oldFile);
+                    Log.Info("启动器已被另一个更新或手动替换，跳过本次更新。");
+                    return;
                 }
-                File.Move(filePath, oldFile);
 
-                // 2. 新 exe 移入主路径
-                File.Move(Update_FilePath, filePath);
-
-                // 3. 清理更新目录（含已无用的下载文件）
                 try
                 {
-                    if (Directory.Exists(updateFolder))
-                    {
-                        Directory.Delete(updateFolder, true);
-                    }
+                    if (HashFile(candidate) != args[3])
+                        throw new IOException("暂存的启动器未通过 SHA256 校验。");
+
+                    ReplaceExecutable(candidate, executable, backup);
+                    RestartLauncher(executable, directory, staging, verifyStartup: true);
+                    Log.Info("启动器更新完成。");
                 }
                 catch (Exception ex)
                 {
-                    Log.Info($"清理更新目录时出错: {ex.Message}");
+                    Log.Warn($"替换或启动新版本失败：{ex.Message}。尝试保留并重启旧版本。");
+                    if (File.Exists(backup))
+                        File.Move(backup, executable, overwrite: true);
+
+                    RestartLauncher(executable, directory, staging);
                 }
-
-                // 4. 启动新版本，由新实例完成旧备份清理
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = filePath,
-                    Arguments = "/updated",
-                    UseShellExecute = true
-                });
-
-                // 正常退出当前进程（非强制终止）
-                Environment.Exit(0);
-                return true;
             }
             catch (Exception ex)
             {
-                Log.Info($"\n应用更新时出错: {ex.Message}");
-                return false;
+                Log.Warn($"更新未能完成：{ex.Message}");
+                MessageBox.Show("启动器更新未完成，请关闭其他 Launcher 窗口后重试。"
+                    + (File.Exists(backup) ? $"\n\n旧版备份：{backup}" : $"\n\n{ex.Message}"),
+                    "启动器更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
-        /// <summary>
-        /// 新版本实例启动后调用：清理上一次更新遗留的旧版本备份文件（*.old）。
-        /// </summary>
-        public static void CleanupOldVersion()
+        public static void CleanupOldVersion(string[] args)
+        {
+            string directory = Path.GetDirectoryName(Environment.ProcessPath);
+            if (args.Length == 3 && Guid.TryParseExact(args[1], "N", out _)
+                && int.TryParse(args[2], out int workerId) && WaitForExit(workerId, 5_000))
+            {
+                TryDeleteStaging(Path.Combine(directory, "Update", args[1]));
+            }
+            else if (args.Length == 1)
+            {
+                // 兼容 Releases 版留下的备份。
+                try { File.Delete(Environment.ProcessPath + ".old"); }
+                catch (IOException ex) { Log.Warn($"旧版备份暂无法清理：{ex.Message}"); }
+                catch (UnauthorizedAccessException ex) { Log.Warn($"旧版备份暂无法清理：{ex.Message}"); }
+            }
+        }
+
+        private static async Task<string> ReadDigestAsync(HttpClient client, string path, int length)
+        {
+            string value = (await client.GetStringAsync(DownloadRoot + path)).Trim();
+            if (!IsHexDigest(value, length))
+                throw new IOException("web 分支返回的启动器校验值无效。");
+            return value.ToUpperInvariant();
+        }
+
+        private static bool IsHexDigest(string value, int length)
+        {
+            if (value.Length != length) return false;
+            foreach (char c in value)
+                if (!Uri.IsHexDigit(c)) return false;
+            return true;
+        }
+
+        private static string HashFile(string path, bool md5 = false)
+        {
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(md5 ? MD5.HashData(stream) : SHA256.HashData(stream));
+        }
+
+        private static FileStream OpenUpdateLock(string path)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException) when (attempt < 10) { Thread.Sleep(500); }
+            }
+        }
+
+        private static void ReplaceExecutable(string candidate, string executable, string backup)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Replace(candidate, executable, backup);
+                    return;
+                }
+                catch (IOException ex) when (attempt < 10
+                    && (ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
+                    && File.Exists(candidate) && File.Exists(executable) && !File.Exists(backup))
+                {
+                    Thread.Sleep(500);
+                }
+            }
+        }
+
+        private static bool WaitForExit(int processId, int timeout, long? expectedStart = null)
         {
             try
             {
-                string oldFile = filePath + ".old";
-                if (File.Exists(oldFile))
-                {
-                    File.Delete(oldFile);
-                    Log.Info($"已清理旧版本备份: " + oldFile);
-                }
+                using var process = Process.GetProcessById(processId);
+                return (expectedStart.HasValue && process.StartTime.ToUniversalTime().Ticks != expectedStart.Value)
+                    || process.WaitForExit(timeout);
             }
-            catch (Exception ex)
-            {
-                Log.Info($"清理旧版本备份时出错: {ex.Message}");
-            }
+            catch (ArgumentException) { return true; }
+            catch (InvalidOperationException) { return true; }
+        }
+
+        private static void RestartLauncher(string executable, string directory, string staging, bool verifyStartup = false)
+        {
+            using var process = StartExecutable(executable, directory, "/updated",
+                Path.GetFileName(staging), Environment.ProcessId.ToString());
+            if (verifyStartup && process.WaitForExit(1_500) && process.ExitCode != 0)
+                throw new IOException($"新启动器启动后退出（退出码 {process.ExitCode}）。");
+        }
+
+        private static Process StartExecutable(string executable, string directory, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(executable) { WorkingDirectory = directory, UseShellExecute = false };
+            foreach (string argument in arguments)
+                start.ArgumentList.Add(argument);
+            return Process.Start(start) ?? throw new IOException($"无法启动 {Path.GetFileName(executable)}。");
+        }
+
+        private static void TryDeleteStaging(string staging)
+        {
+            try { Directory.Delete(staging, recursive: true); }
+            catch (IOException ex) { Log.Warn($"暂无法清理更新目录：{ex.Message}"); }
+            catch (UnauthorizedAccessException ex) { Log.Warn($"暂无法清理更新目录：{ex.Message}"); }
         }
 
         public static async Task<IpInfo> GetCountryAsync()
         {
             try
             {
-                using (HttpClient client = new HttpClient())
+                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+                using var response = await client.GetAsync("https://ipinfo.io/json");
+                if (response.IsSuccessStatusCode)
                 {
-                    client.Timeout = TimeSpan.FromSeconds(10); // 与 GetLatestRelease 一致，避免默认100秒超时长时间阻塞
-                    HttpResponseMessage response = await client.GetAsync("https://ipinfo.io/json");
-                    if (response.IsSuccessStatusCode)
-                    {
-                        string json = await response.Content.ReadAsStringAsync();
-                        IpInfo data = JsonSerializer.Deserialize<IpInfo>(json,
-                            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                        return data;
-                    }
-                    else
-                    {
-                        Log.Info($"请求失败，状态码: {response.StatusCode}");
-                        return null;
-                    }
+                    string json = await response.Content.ReadAsStringAsync();
+                    return JsonSerializer.Deserialize<IpInfo>(json,
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                 }
+                Log.Info($"请求失败，状态码: {response.StatusCode}");
             }
             catch (Exception ex)
             {
                 Log.Info($"发生异常: {ex.Message}");
-                return null;
             }
-        }
-
-        /// <summary>
-        /// 检查URL是否可访问
-        /// </summary>
-        /// <param name="url">要检查的URL</param>
-        /// <returns>如果URL可访问则返回true，否则返回false</returns>
-        public static async Task<bool> GetUrl(string url)
-        {
-            try
-            {
-                using (HttpClient client = new HttpClient())
-                {
-                    HttpResponseMessage response = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, url));
-
-                    if (response.IsSuccessStatusCode)
-                    {
-                        return true;
-                    }
-                    else
-                    {
-                        return false;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// 计算指定文件的SHA256哈希值
-        /// </summary>
-        /// <param name="filePath">文件路径</param>
-        /// <returns>SHA256哈希值的字符串表示</returns>
-        public static string CalculateSHA256(string filePath)
-        {
-            using (SHA256 sha256 = SHA256.Create())
-            {
-                using (FileStream stream = File.OpenRead(filePath))
-                {
-                    // 计算文件的哈希值
-                    byte[] hashBytes = sha256.ComputeHash(stream);
-
-                    // 将字节数组转换为十六进制字符串
-                    return BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-                }
-            }
+            return null;
         }
 
         public static async Task<apiUpdate> GetUpdateAsync()
         {
-            // API 地址
-            string url = "https://tcgapi.tiancity.com/tcgame/V2/apiUpdate?gameid=4";
-
-            // 创建 HTTP 客户端
-            using HttpClient client = new HttpClient();
-
+            using var client = new HttpClient();
             try
             {
-                // 发送 GET 请求并获取响应字符串
-                string json = await client.GetStringAsync(url);
-
-                // 解析 JSON
-                apiUpdate data = JsonSerializer.Deserialize<apiUpdate>(json);
-
-                return data;
+                string json = await client.GetStringAsync("https://tcgapi.tiancity.com/tcgame/V2/apiUpdate?gameid=4");
+                return JsonSerializer.Deserialize<apiUpdate>(json);
             }
             catch (Exception ex)
             {
@@ -370,50 +286,12 @@ namespace KartRider
         }
     }
 
-    // 1. 定义与GitHub Releases API对应的JSON模型（仅包含需要的字段，其他字段可忽略）
-    /// <summary>
-    /// GitHub Releases API返回的根对象
-    /// </summary>
-    class GitHubReleaseRoot
-    {
-        /// <summary>
-        /// 发布版本下的所有资产文件（如exe、zip）
-        /// </summary>
-        public GitHubReleaseAsset[] Assets { get; set; }
-
-        /// <summary>
-        /// 发布版本的说明（如版本号、发布日期、更新内容等）
-        /// </summary>
-        public string body { get; set; }
-    }
-
     public class IpInfo
     {
         public string Ip { get; set; }
         public string City { get; set; }
         public string Region { get; set; }
         public string Country { get; set; }
-    }
-
-    /// <summary>
-    /// GitHub Releases中的单个资产文件（如Launcher.exe）
-    /// </summary>
-    public class GitHubReleaseAsset
-    {
-        /// <summary>
-        /// 文件名（如Launcher.exe）
-        /// </summary>
-        public string name { get; set; }
-
-        /// <summary>
-        /// 文件的SHA256哈希值（格式：sha256:xxxxxx）
-        /// </summary>
-        public string digest { get; set; }
-
-        /// <summary>
-        /// 文件的浏览器下载链接
-        /// </summary>
-        public string browser_download_url { get; set; }
     }
 
     public class apiUpdate

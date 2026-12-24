@@ -72,8 +72,6 @@ namespace Profile
         /// <summary>允许全体玩家签到在游戏数据配置的开放时间内启用。</summary>
         public bool EnableMissionAttendance { get; set; } = true;
 
-        public string Proxy { get; set; } = "https://gh-proxy.com/";
-
         public string PatchUrl { get; set; } = "";
 
         /// <summary>日志级别：Trace/Debug/Info/Warn/Error/None（正式版默认 Info，排查时再改 Debug）</summary>
