@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
@@ -119,15 +119,22 @@ public class SlotData
                     }
                 }
 
-                // ② kart 自己的转换表（transformByKart）：只认 type==1。
+                // ② kart 自己的转换表（transformByKart）：开箱(type=1)和转换卡(type=2)都可用。
                 //    用 skill 查表（不是抽签原值 rolled）：这张表是“获得某道具时变成什么”，
                 //    而 ⓪ 已经把“获得的道具”改写过了——用 rolled 会让车 1511「僵尸阿哥 V1」
                 //    的 大魔王→恶魔阿哥 把反向图的 R博士 顶回恶魔阿哥。改装命中时仍然不覆盖（改装优先）。
-                if (type == 1 && !tuneConverted)
+                //    仅明确写“获得道具箱时…”的 BoxOnly 行（6辆车共42条获取奖励）在type=2时被过滤；
+                //    “获得道具时…”的随机奖励及其它定向转换都允许转换卡触发。
+                if ((type == 1 || type == 2) && !tuneConverted)
                 {
                     int itemKart = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.RiderItem?.Set_Kart ?? 0;
-                    if (itemKart != 0
-                        && ClientItemRules.TryGetTransform(itemKart, skill, out ClientItemRules.Rule transformRule, out int transformProb)
+                    ClientItemRules.Rule transformRule = null;
+                    int transformProb = 0;
+                    bool matched = itemKart != 0
+                        && (type == 1
+                            ? ClientItemRules.TryGetTransform(itemKart, skill, out transformRule, out transformProb)
+                            : ClientItemRules.TryGetTransformOnCard(itemKart, skill, out transformRule, out transformProb));
+                    if (matched
                         && Random.Shared.Next(100) < transformProb)
                     {
                         Log.Debug($"[Transform] {Parent.Client.Nickname} 车 {itemKart}：{skill} → {transformRule.To}（{transformProb}%）");

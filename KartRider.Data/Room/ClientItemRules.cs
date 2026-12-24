@@ -39,6 +39,9 @@ public static class ClientItemRules
         /// <summary>该条来自客户端规则表（fired2Gain / firing2Gain / transformByKart），属于权威数据。</summary>
         public bool FromClientTable { get; set; }
 
+        /// <summary>只允许开箱(type=1)：中文明确写“获得道具箱时…获得[奖励]”的42条行，转换卡(type=2)不触发。</summary>
+        public bool BoxOnly { get; set; }
+
         public int Probability { get; set; } = 100;
     }
 
@@ -52,6 +55,10 @@ public static class ClientItemRules
 
     private static readonly ItemAliasDefinition[] ItemAliasDefinitions =
     {
+        // 云系列基础版使用旧ID，只接受英文表/数值ID精确命中。中文正式名与2版完全相同，
+        // 客户端中文 itemEffect 没有版本信息，因此中文获取/转换别名统一登记在2版（114/115/116）。
+        new(0, new[] { "cloud" }, Array.Empty<string>()), // 乌云（基础版；中文优先114）
+        new(1, new[] { "darkCloud" }, Array.Empty<string>()), // 黑云（基础版；中文优先115）
         new(2, new[] { "devil" }, new[] { "大魔王" }), // 大魔王
         new(3, new[] { "ufo" }, new[] { "飞碟" }), // 飞碟
         new(4, new[] { "waterFly" }, new[] { "水苍蝇" }), // 水苍蝇
@@ -74,8 +81,9 @@ public static class ClientItemRules
         new(24, new[] { "siren" }, new[] { "警灯", "警笛" }), // 警灯
         new(25, new[] { "forceZone" }, new[] { "弹性陷阱" }), // 弹性陷阱
         new(26, new[] { "areaUfo" }, new[] { "宇宙航母" }), // 宇宙航母
-        new(27, new[] { "infectedBomb", "rollingInfectedBomb" }, new[] { "毒性水炸弹", "毒水炸弹", "捆绑毒性炸弹" }), // 毒性水炸弹 / 捆绑毒性炸弹
+        new(27, new[] { "infectedBomb" }, new[] { "毒性水炸弹", "毒水炸弹" }), // 毒性水炸弹
         new(28, new[] { "timeInfectedBomb" }, new[] { "定时毒性水炸弹", "毒性定时水炸弹" }), // 定时毒性水炸弹
+        new(29, new[] { "rollingInfectedBomb" }, new[] { "捆绑毒性炸弹" }), // 捆绑毒性炸弹
         new(30, new[] { "cokeBomb", "timeCokeBomb", "cokeRocket", "cokeRocketWorldCup" }, new[] { "可口可乐", "可口可乐水炸弹", "可口可乐定时炸弹", "可口可乐导弹" }), // 可口可乐水炸弹 / 可口可乐定时炸弹 / 可口可乐导弹
         new(31, new[] { "animalBooster" }, new[] { "南瓜加速器", "小猪加速器", "心形加速器", "熊猫加速器", "爱心加速器", "狐尾加速器", "舞狮车加速器", "舞狮加速器", "超级加速器", "驯鹿加速器", "黄金加速器", "龙加速器", "龟龟加速器", "特殊加速器", "喵咪加速器", "猫头鹰加速器", "大头狗加速器", "跑鞋加速器", "金币加速器", "筋斗云加速器", "龙舟加速器", "金猪加速器", "水晶加速器", "碰碰车加速器", "超級加速器", "超级愤怒加速器", "狮王加速器", "凤凰加速器", "神龙加速器" }), // 特殊加速器
         new(32, new[] { "goldRocket", "goldRocketForBoss" }, new[] { "黄金导弹" }), // 黄金导弹
@@ -85,9 +93,10 @@ public static class ClientItemRules
         new(36, new[] { "goldShield" }, new[] { "黄金护盾", "黄金盾牌" }), // 黄金盾牌
         new(37, new[] { "waterMine" }, new[] { "水地雷" }), // 水地雷
         new(38, new[] { "newDevil" }, new[] { "恶魔阿哥" }), // 恶魔阿哥
+        new(43, new[] { "rainbowCloud" }, Array.Empty<string>()), // 星云（基础版；中文优先116）
         new(44, new[] { "pumpkinBomb" }, new[] { "南瓜水炸弹" }), // 南瓜水炸弹
         new(45, new[] { "duckMine" }, new[] { "丫丫炸弹" }), // 丫丫炸弹
-        new(46, new[] { "oil" }, new[] { "墨水", "废油弹" }), // 废油弹
+        new(46, new[] { "oil" }, new[] { "废油弹" }), // 废油弹
         new(47, new[] { "prisonBomb" }, new[] { "铁网水炸弹" }), // 铁网水炸弹
         new(59, new[] { "devilFirst" }, new[] { "1号大魔王" }), // 1号大魔王
         new(60, new[] { "feverBooster" }, new[] { "Fever加速器" }), // Fever加速器
@@ -101,7 +110,7 @@ public static class ClientItemRules
         new(85, new[] { "bigBanana" }, new[] { "巨型香蕉皮", "巨型香蕉" }), // 巨型香蕉皮
         new(86, new[] { "chaserRocket" }, new[] { "追击导弹" }), // 追击导弹
         new(87, new[] { "chaserBooster" }, new[] { "复仇加速器" }), // 复仇加速器
-        new(99, new[] { "tigerRocket", "pantherRocket" }, new[] { "老虎导弹", "黑豹导弹" }), // 老虎导弹 / 黑豹导弹
+        new(99, new[] { "tigerRocket" }, new[] { "老虎导弹" }), // 老虎导弹
         new(101, new[] { "tigerGhost" }, new[] { "隐身" }), // 隐身
         new(102, new[] { "candyRocket" }, new[] { "糖果导弹" }), // 糖果导弹
         new(103, new[] { "superMagnet" }, new[] { "黄金磁铁" }), // 黄金磁铁
@@ -114,9 +123,9 @@ public static class ClientItemRules
         new(111, new[] { "thunderbolt" }, new[] { "闪电" }), // 闪电
         new(112, new[] { "snowman" }, new[] { "雪精灵" }), // 雪精灵
         new(113, new[] { "barricade" }, new[] { "路障" }), // 路障
-        new(114, new[] { "cloud2", "cloud", "rainbowCloud" }, new[] { "乌云" }), // 乌云 / 星云
-        new(115, new[] { "darkCloud", "darkCloud2" }, new[] { "黑云" }), // 黑云
-        new(116, new[] { "rainbowCloud2" }, new[] { "星云" }), // 星云
+        new(114, new[] { "cloud2" }, new[] { "乌云" }), // 乌云（中文获取优先2版）
+        new(115, new[] { "darkCloud2" }, new[] { "黑云" }), // 黑云（中文获取优先2版）
+        new(116, new[] { "rainbowCloud2" }, new[] { "星云" }), // 星云（中文获取优先2版）
         new(117, new[] { "blockRocket" }, new[] { "像素导弹" }), // 像素导弹
         new(118, new[] { "snowWaterFly" }, new[] { "冰冻水苍蝇" }), // 冰冻水苍蝇
         new(119, new[] { "infectedWaterFly" }, new[] { "毒性水苍蝇" }), // 毒性水苍蝇
@@ -130,6 +139,7 @@ public static class ClientItemRules
         new(133, new[] { "giantRobot" }, new[] { "巨无霸" }), // 巨无霸
         new(134, new[] { "lionMaskRocket" }, new[] { "舞狮车导弹" }), // 舞狮车导弹
         new(135, new[] { "abyssBarricade" }, new[] { "龙卷风" }), // 龙卷风
+        new(136, new[] { "pantherRocket" }, new[] { "黑豹导弹" }), // 黑豹导弹
         new(137, new[] { "talisman" }, new[] { "符咒" }), // 符咒
         new(139, new[] { "cashPlusRocket" }, new[] { "炫金导弹" }), // 炫金导弹
     };
@@ -137,6 +147,9 @@ public static class ClientItemRules
     // 两个索引都从上面的唯一定义生成；保留各自匹配语义，不在调用点手工维护第二份名单。
     private static readonly Dictionary<string, short> EnglishToId = BuildEnglishIndex();
     private static readonly Dictionary<string, short> LocalizedAliasToId = BuildLocalizedIndex();
+    // 客户端确实有ID=0的道具（基础版乌云 cloud）。不能再用0表示“未解析”，
+    // 否则0号道具会被当成未知名静默跳过；内部统一用-1表示未命中。
+    private const short InvalidItemId = -1;
 
     private static Dictionary<string, short> BuildEnglishIndex()
     {
@@ -164,6 +177,21 @@ public static class ClientItemRules
     private static readonly Dictionary<(int Kart, short From), Rule> FiredMap = new();
     private static readonly Dictionary<(int Kart, short From), Rule> FiringMap = new();
 
+    /// <summary>
+    /// transformByKart 中明确写“获得道具箱时…获得[奖励]”的行：按车辆登记其奖励目标ID。
+    /// 这些行由8个左右常规道具分别以低概率变成同一奖励，只允许开箱(type=1)。
+    /// 同车的其它目标（如正义V1的加速器→超级盾牌）不在此列，转换卡仍然可用。
+    /// </summary>
+    private static readonly Dictionary<int, short> BoxOnlyTransformRewards = new Dictionary<int, short>
+    {
+        [1395] = 36, // 塞贝克 V1：获得道具箱时高几率获得[黄金盾牌]
+        [1405] = 6,  // 正义 V1：获得道具箱时一定几率获得[加速器]
+        [1455] = 36, // 金兔 V1：获得道具箱时一定几率获得[黄金护盾]→goldShield
+        [1462] = 6,  // 古代轿车 V1：获得道具箱时一定几率获得[加速器]
+        [1479] = 6,  // 特快运送车 V1：获得道具箱时一定几率获得[加速器]
+        [1487] = 36  // 黄金天马流星 V1：获得道具箱时一定几率获得[黄金盾牌]
+    };
+
     public static int ApplyTransformByKart(System.Xml.Linq.XDocument doc, bool isOverride = false)
     {
         if (doc == null)
@@ -189,23 +217,28 @@ public static class ClientItemRules
                 ignored++;
                 continue;
             }
-            short from = ResolveEnglish(srcName);
-            short to = ResolveEnglish(dstName);
-            int prob = ParseTableProbability((string)el.Attribute("probability"));
-            if (from <= 0 || to <= 0 || from == to || prob <= 0)
+            if (!TryResolveEnglish(srcName, out short from) || !TryResolveEnglish(dstName, out short to))
             {
                 skipped++;
                 continue;
             }
-            TransformMap[(kartId, from)] = new Rule { From = from, To = to, Probability = prob };
+            int prob = ParseTableProbability((string)el.Attribute("probability"));
+            if (from == to || prob <= 0)
+            {
+                skipped++;
+                continue;
+            }
+            bool boxOnly = BoxOnlyTransformRewards.TryGetValue(kartId, out short reward) && to == reward;
+            TransformMap[(kartId, from)] = new Rule { From = from, To = to, Probability = prob, BoxOnly = boxOnly };
         }
 
         // 只统计涉及车辆数：**不要**再把 transformByKart 的条目写进 rule.Convert。
-        // transformByKart 是「开箱转换」表，只能由 TryGetTransform 在 type==1（吃箱子）时套用；
+        // transformByKart 同时供开箱(type=1)和转换卡(type=2)查询；仅 BoxOnly 的42条获取奖励行
+        // 只由 TryGetTransform 在 type==1 使用，转换卡路径 TryGetTransformOnCard 会过滤掉。
         // rule.Convert 会被 GetItemSkill 无条件应用（type=1 / type=2 都会走），
-        // 一旦双写进去，「更换道具（变更卡）」也会被转成黄金盾牌，而且开箱时会被判定两次
+        // 一旦双写进去，同一命中会被判定两次
         // （TryConvert 25% + TryGetTransform 25% → 实际 43.75%）。
-        // 例：塞贝克 V1 / 金兔 V1 / 黄金天马流星 V1 的「获得道具箱时…获得[黄金盾牌]」。
+        // 因此表规则仍只放 TransformMap，不复制进 Rules.Convert。
         return TransformMap.Select(kv => kv.Key.Kart).Distinct().Count();
     }
 
@@ -230,10 +263,13 @@ public static class ClientItemRules
             {
                 continue;
             }
-            short from = ResolveEnglish((string)el.Attribute("firedItemIdx"));
-            short to = ResolveEnglish((string)el.Attribute("gainItemIdx"));
+            if (!TryResolveEnglish((string)el.Attribute("firedItemIdx"), out short from)
+                || !TryResolveEnglish((string)el.Attribute("gainItemIdx"), out short to))
+            {
+                continue;
+            }
             int prob = ParseTableProbability((string)el.Attribute("probability"));
-            if (from <= 0 || to <= 0 || from == to || prob <= 0)
+            if (from == to || prob <= 0)
             {
                 continue;
             }
@@ -274,11 +310,14 @@ public static class ClientItemRules
             {
                 continue;
             }
-            short from = ResolveEnglish((string)el.Attribute("firingItemIdx"));
-            short to = ResolveEnglish((string)el.Attribute("gainItemIdx"));
+            if (!TryResolveEnglish((string)el.Attribute("firingItemIdx"), out short from)
+                || !TryResolveEnglish((string)el.Attribute("gainItemIdx"), out short to))
+            {
+                continue;
+            }
             int prob = ParseTableProbability((string)el.Attribute("probability"));
             // from == to 的条目要丢掉：否则「使用 X 获得 X」等于没生效
-            if (from <= 0 || to <= 0 || from == to || prob <= 0)
+            if (from == to || prob <= 0)
             {
                 continue;
             }
@@ -312,19 +351,41 @@ public static class ClientItemRules
         return false;
     }
 
+    /// <summary>
+    /// 转换卡(type=2)查询车辆转换规则：普通定向转换和“获得道具时…”随机奖励都可用，
+    /// 只有明确写“获得道具箱时…”的 BoxOnly 行不参与。
+    /// </summary>
+    public static bool TryGetTransformOnCard(int kartId, short from, out Rule rule, out int probability)
+    {
+        if (TryGetTransform(kartId, from, out rule, out probability) && !rule.BoxOnly)
+        {
+            return true;
+        }
+        rule = null;
+        probability = 0;
+        return false;
+    }
+
     /// <summary>供外部（限制表）把英文名解析成 id。</summary>
     public static short ResolveName(string name)
     {
-        return ResolveEnglish(name);
+        return TryResolveEnglish(name, out short id) ? id : (short)0;
     }
 
-    private static short ResolveEnglish(string name)
+    /// <summary>英文名精确查找；返回true时id可以是0（基础版乌云）。</summary>
+    public static bool TryResolveName(string name, out short id)
+    {
+        return TryResolveEnglish(name, out id);
+    }
+
+    private static bool TryResolveEnglish(string name, out short id)
     {
         if (string.IsNullOrEmpty(name))
         {
-            return 0;
+            id = InvalidItemId;
+            return false;
         }
-        return EnglishToId.TryGetValue(name.Trim(), out short id) ? id : (short)0;
+        return EnglishToId.TryGetValue(name.Trim(), out id);
     }
 
     /// <summary>客户端表里存在、但实际没有对应道具的名字（不参与统计“跳过”）。</summary>
@@ -668,7 +729,7 @@ public static class ClientItemRules
             if (text.Contains(name))
             {
                 short id = LocalizedAliasToId[name];
-                if (id > 0 && !result.Contains(id))
+                if (id != InvalidItemId && !result.Contains(id))
                 {
                     result.Add(id);
                 }
@@ -759,7 +820,7 @@ public static class ClientItemRules
             if (acquire.Success)
             {
                 short acquireTo = Resolve(acquire.Groups[2].Value);
-                if (acquireTo > 0)
+                if (acquireTo != InvalidItemId)
                 {
                     foreach (Match fromName in Regex.Matches(acquire.Groups[1].Value, @"\[([^\]]+)\]"))
                     {
@@ -779,7 +840,7 @@ public static class ClientItemRules
             if (convert.Success)
             {
                 short to = Resolve(convert.Groups[3].Value);
-                if (to > 0)
+                if (to != InvalidItemId)
                 {
                     int prob = convert.Groups[1].Success ? 100 : 100;
                     foreach (Match fromName in Regex.Matches(convert.Groups[2].Value, @"\[([^\]]+)\]"))
@@ -801,7 +862,7 @@ public static class ClientItemRules
             {
                 short from = Resolve(onUse.Groups[1].Value);
                 short to = Resolve(onUse.Groups[3].Value);
-                if (from > 0 && to > 0)
+                if (from != InvalidItemId && to != InvalidItemId)
                 {
                     any |= AddUnique(rule.OnUse, from, to, ParseProbability(onUse.Groups[2].Value));
                 }
@@ -812,7 +873,7 @@ public static class ClientItemRules
             if (attacked.Success)
             {
                 short to = Resolve(attacked.Groups[3].Value);
-                if (to > 0)
+                if (to != InvalidItemId)
                 {
                     int prob = ParseProbability(attacked.Groups[2].Value);
                     foreach (Match fromName in Regex.Matches(attacked.Groups[1].Value, @"\[([^\]]+)\]"))
@@ -832,7 +893,7 @@ public static class ClientItemRules
                 foreach (Match name in Regex.Matches(start.Groups[1].Value, @"\[([^\]]+)\]"))
                 {
                     short id = Resolve(name.Groups[1].Value);
-                    if (id > 0 && !rule.StartItems.Contains(id))
+                    if (id != InvalidItemId && !rule.StartItems.Contains(id))
                     {
                         rule.StartItems.Add(id);
                     }
@@ -854,7 +915,7 @@ public static class ClientItemRules
         {
             return id;
         }
-        return 0;
+        return InvalidItemId;
     }
 
     /// <summary>把 "水苍蝇/水炸弹" 这类组合名拆成多个 id。</summary>
@@ -864,7 +925,7 @@ public static class ClientItemRules
         foreach (string piece in name.Split('/'))
         {
             short id = Resolve(piece);
-            if (id > 0 && !ids.Contains(id))
+            if (id != InvalidItemId && !ids.Contains(id))
             {
                 ids.Add(id);
             }
