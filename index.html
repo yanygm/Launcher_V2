@@ -37,16 +37,16 @@
         <h2>Windows x64</h2>
         <p>编译时间（北京时间）：<time id="build-time">读取中…</time></p>
         <p>需安装 <a href="https://dotnet.microsoft.com/download/dotnet/8.0/runtime?cid=getdotnetcore&amp;runtime=desktop&amp;os=windows&amp;arch=x64">.NET 8 Desktop Runtime（Windows x64）</a>。</p>
-        <p><a class="download-link" href="https://raw.githubusercontent.com/yanygm/Launcher_V2/web/Launcher.exe">下载 Launcher.exe</a></p>
+        <p><a class="download-link" href="Launcher.exe" download>下载 Launcher.exe</a></p>
         <p>
             文件校验值：
-            <a href="https://raw.githubusercontent.com/yanygm/Launcher_V2/web/Launcher.exe.md5">MD5</a>
-            <a href="https://raw.githubusercontent.com/yanygm/Launcher_V2/web/Launcher.exe.sha256">SHA256</a>
+            <a href="Launcher.exe.md5">MD5</a>
+            <a href="Launcher.exe.sha256">SHA256</a>
         </p>
     </main>
     <script>
         const buildTime = document.getElementById('build-time');
-        fetch('https://raw.githubusercontent.com/yanygm/Launcher_V2/web/Launcher.build-time.txt', { cache: 'no-cache' })
+        fetch('Launcher.build-time.txt', { cache: 'no-cache' })
             .then(response => {
                 if (!response.ok) throw new Error('无法读取编译时间');
                 return response.text();
