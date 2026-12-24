@@ -292,6 +292,12 @@ namespace KartRider
                     KoinConfig.Rider.Koin = (uint)Math.Min((long)(KoinConfig.Rider.Koin + Item.itemCount), uint.MaxValue);
                     ProfileService.Save(Nickname, KoinConfig);
                 }
+                else if (Item.itemCatId == 62 && Item.itemId == 1)
+                {
+                    var TcCashConfig = ProfileService.GetProfileConfig(Nickname);
+                    TcCashConfig.Rider.TcCash = (uint)Math.Min((long)TcCashConfig.Rider.TcCash + Item.itemCount, uint.MaxValue);
+                    ProfileService.Save(Nickname, TcCashConfig);
+                }
                 else if (Item.itemCatId == 3)
                 {
                     byte Grade = Kart.kartName.GetValueOrDefault(Item.itemId)?.grade ?? 0;
