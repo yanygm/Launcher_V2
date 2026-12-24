@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: launcher-web-publish
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -25,6 +25,7 @@ jobs:
         dotnet-version: 8.0.x
 
     - name: Publish_win-x64
+      id: publish
       run: dotnet publish Launcher.csproj --runtime win-x64 -p:PublishSingleFile=true -p:AssemblyName=Launcher -o PublishedWinExe -c Release --no-self-contained
 
     - name: Checkout web branch
@@ -49,3 +50,20 @@ jobs:
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git commit -m "Publish Launcher from ${GITHUB_SHA}"
         git push origin HEAD:web
+
+    - name: Get current date
+      if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+      id: date
+      run: echo "date=$(date +%y%m%d)" >> "$GITHUB_OUTPUT"
+
+    - name: Publish to GitHub Releases
+      if: ${{ !cancelled() && steps.date.outcome == 'success' }}
+      uses: ncipollo/release-action@v1
+      with:
+        tag: ${{ steps.date.outputs.date }}
+        commit: ${{ github.sha }}
+        name: Launcher
+        artifacts: "PublishedWinExe/Launcher.exe"
+        allowUpdates: true
+        replacesArtifacts: true
+        token: ${{ secrets.GITHUB_TOKEN }}
