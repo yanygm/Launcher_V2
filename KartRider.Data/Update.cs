@@ -14,7 +14,7 @@ namespace KartRider
 {
     class Update
     {
-        private const string DownloadRoot = "https://raw.githubusercontent.com/yanygm/Launcher_V2/web/";
+        private const string DownloadRoot = "https://yanygm.github.io/Launcher_V2/";
         private const string DownloadName = "Launcher.exe";
         private const string StagedFile = "Launcher.new.exe";
         private const string WorkerFile = "LauncherUpdater.exe";
