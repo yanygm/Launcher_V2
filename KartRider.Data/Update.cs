@@ -1,6 +1,8 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -19,6 +21,9 @@ namespace KartRider
         private const string StagedFile = "Launcher.new.exe";
         private const string WorkerFile = "LauncherUpdater.exe";
         private const string BackupFile = "Launcher.previous.exe";
+        private const string PendingFile = "pending.json";
+
+        private sealed record PendingUpdate(string ExecutableName, string OriginalSha256, string CandidateSha256);
 
         public static async Task<bool> UpdateDataAsync(bool silent = false)
         {
@@ -30,9 +35,13 @@ namespace KartRider
                 return false;
 
             string staging = null;
-            bool handedOff = false;
+            bool staged = false;
             try
             {
+                string updateRoot = Path.Combine(Path.GetDirectoryName(executable), "Update");
+                if (TryResumeUpdate(executable, updateRoot))
+                    return true;
+
                 using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
                 client.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true };
                 string md5 = await ReadDigestAsync(client, DownloadName + ".md5", 32);
@@ -49,39 +58,141 @@ namespace KartRider
                     return false;
 
                 string originalSha256 = HashFile(executable);
-                staging = Path.Combine(Path.GetDirectoryName(executable), "Update", Guid.NewGuid().ToString("N"));
+                staging = Path.Combine(updateRoot, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(staging);
                 string candidate = Path.Combine(staging, StagedFile);
-                using (var downloadTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
-                using (var response = await client.GetAsync(DownloadRoot + DownloadName + "?v=" + sha256,
-                    HttpCompletionOption.ResponseHeadersRead, downloadTimeout.Token))
-                {
-                    response.EnsureSuccessStatusCode();
-                    using var output = File.Create(candidate);
-                    await response.Content.CopyToAsync(output, downloadTimeout.Token);
-                }
+                await DownloadLauncherAsync(client, candidate, sha256);
 
                 if (HashFile(candidate, md5: true) != md5 || HashFile(candidate) != sha256)
                     throw new IOException("下载文件与 web 分支公布的校验值不一致，请稍后重试。");
 
-                string worker = Path.Combine(staging, WorkerFile);
-                File.Copy(executable, worker);
-                using var current = Process.GetCurrentProcess();
-                using var updater = StartExecutable(worker, staging, "/apply-update", Path.GetFileName(executable),
-                    originalSha256, sha256, current.Id.ToString(), current.StartTime.ToUniversalTime().Ticks.ToString());
-                handedOff = true;
+                var pending = new PendingUpdate(Path.GetFileName(executable), originalSha256, sha256);
+                string manifest = Path.Combine(staging, PendingFile);
+                File.WriteAllText(manifest + ".tmp", JsonSerializer.Serialize(pending));
+                File.Move(manifest + ".tmp", manifest);
+                staged = true;
+                StartUpdater(executable, staging, pending);
                 return true;
             }
             catch (Exception ex)
             {
                 Log.Warn($"启动器更新未完成：{ex.Message}");
+                if (staged)
+                    Console.WriteLine("已保留校验通过的更新，下次打开 Launcher 时重试替换。");
                 return false;
             }
             finally
             {
-                if (!handedOff && staging != null)
+                if (!staged && staging != null)
                     TryDeleteStaging(staging);
             }
+        }
+
+        private static bool TryResumeUpdate(string executable, string updateRoot)
+        {
+            if (!Directory.Exists(updateRoot))
+                return false;
+
+            var manifests = Directory.EnumerateDirectories(updateRoot)
+                .Where(path => Guid.TryParseExact(Path.GetFileName(path), "N", out _))
+                .Select(path => Path.Combine(path, PendingFile))
+                .Where(File.Exists)
+                .OrderByDescending(File.GetLastWriteTimeUtc);
+
+            foreach (string manifest in manifests)
+            {
+                PendingUpdate pending;
+                try
+                {
+                    pending = JsonSerializer.Deserialize<PendingUpdate>(File.ReadAllText(manifest));
+                }
+                catch (Exception ex) when (ex is IOException or JsonException)
+                {
+                    Log.Warn($"无法读取待安装的启动器更新：{ex.Message}");
+                    continue;
+                }
+
+                if (pending == null || !string.Equals(pending.ExecutableName,
+                    Path.GetFileName(executable), StringComparison.OrdinalIgnoreCase)
+                    || !IsHexDigest(pending.OriginalSha256, 64) || !IsHexDigest(pending.CandidateSha256, 64)
+                    || HashFile(executable) != pending.OriginalSha256)
+                    continue;
+
+                string staging = Path.GetDirectoryName(manifest);
+                string candidate = Path.Combine(staging, StagedFile);
+                if (!File.Exists(candidate) || HashFile(candidate) != pending.CandidateSha256)
+                {
+                    Log.Warn("暂存的启动器更新已缺失或校验失败，将重新检查下载。");
+                    File.Delete(manifest);
+                    continue;
+                }
+
+                Console.WriteLine("正在安装上次已下载的 Launcher 更新...");
+                StartUpdater(executable, staging, pending);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void StartUpdater(string executable, string staging, PendingUpdate pending)
+        {
+            using var updateLock = OpenUpdateLock(Path.Combine(Path.GetDirectoryName(staging), pending.ExecutableName + ".lock"));
+            string worker = Path.Combine(staging, WorkerFile);
+            if (!File.Exists(worker) || HashFile(worker) != pending.OriginalSha256)
+                File.Copy(executable, worker, overwrite: true);
+
+            using var current = Process.GetCurrentProcess();
+            using var updater = StartExecutable(worker, staging, "/apply-update", pending.ExecutableName,
+                pending.OriginalSha256, pending.CandidateSha256, current.Id.ToString(),
+                current.StartTime.ToUniversalTime().Ticks.ToString());
+        }
+
+        private static async Task DownloadLauncherAsync(HttpClient client, string path, string sha256)
+        {
+            const double bytesPerMb = 1024 * 1024;
+            Console.WriteLine("[Launcher 更新] 开始下载...");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            using var response = await client.GetAsync(DownloadRoot + DownloadName + "?v=" + sha256,
+                HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            response.EnsureSuccessStatusCode();
+            using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var output = File.Create(path);
+            var console = CachedConsoleWriter.cachedWriter;
+            var row = new object();
+            var timer = Stopwatch.StartNew();
+            var buffer = new byte[64 * 1024];
+            long downloaded = 0;
+            long? total = response.Content.Headers.ContentLength;
+            var nextReport = TimeSpan.Zero;
+
+            try
+            {
+                int count;
+                while ((count = await input.ReadAsync(buffer, timeout.Token)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, count), timeout.Token);
+                    downloaded += count;
+                    if (timer.Elapsed < nextReport)
+                        continue;
+
+                    string size = $"{downloaded / bytesPerMb:0.00} MB";
+                    string progress = total is > 0
+                        ? $"{Math.Min(1, (double)downloaded / total.Value):P0}  {size} / {total.Value / bytesPerMb:0.00} MB"
+                        : size;
+                    string message = $"[Launcher 更新] 正在下载：{progress}";
+                    bool displayed = console?.ShowProgress(row, message) == true;
+                    if (!displayed)
+                        Console.WriteLine(message);
+                    nextReport = timer.Elapsed + TimeSpan.FromMilliseconds(displayed ? 250 : 2000);
+                }
+            }
+            finally
+            {
+                console?.RemoveProgress(row);
+            }
+
+            Console.WriteLine($"[Launcher 更新] 下载完成，正在校验...（{downloaded / bytesPerMb:0.00} MB）");
         }
 
         public static void ApplyPendingUpdate(string[] args)
@@ -103,12 +214,14 @@ namespace KartRider
             string directory = Path.GetDirectoryName(updateRoot);
             string executable = Path.Combine(directory, args[1]);
             string candidate = Path.Combine(staging, StagedFile);
+            string replacement = Path.Combine(staging, "Launcher.replacing.exe");
             string backup = Path.Combine(staging, BackupFile);
+            string manifest = Path.Combine(staging, PendingFile);
             Log.Init(Path.Combine(directory, "Logs"), LogLevel.Info, packetTrace: false, announce: false);
 
             if (!WaitForExit(parentId, 30_000, parentStart))
             {
-                Log.Warn("旧启动器尚未退出，已取消替换。");
+                Log.Warn("旧启动器尚未退出，已保留暂存更新，下次打开时重试。");
                 return;
             }
 
@@ -121,12 +234,21 @@ namespace KartRider
                     return;
                 }
 
+                if (!File.Exists(candidate) || HashFile(candidate) != args[3])
+                {
+                    Log.Warn("暂存的启动器未通过 SHA256 校验。");
+                    File.Delete(manifest);
+                    RestartLauncher(executable, directory, staging);
+                    return;
+                }
+
+                bool replaced = false;
                 try
                 {
-                    if (HashFile(candidate) != args[3])
-                        throw new IOException("暂存的启动器未通过 SHA256 校验。");
-
-                    ReplaceExecutable(candidate, executable, backup);
+                    // 替换操作消耗工作副本；原下载留给下次启动重试。
+                    File.Copy(candidate, replacement, overwrite: true);
+                    ReplaceExecutable(replacement, executable, backup);
+                    replaced = true;
                     RestartLauncher(executable, directory, staging, verifyStartup: true);
                     Log.Info("启动器更新完成。");
                 }
@@ -136,13 +258,22 @@ namespace KartRider
                     if (File.Exists(backup))
                         File.Move(backup, executable, overwrite: true);
 
-                    RestartLauncher(executable, directory, staging);
+                    if (replaced)
+                    {
+                        File.Delete(manifest);
+                        RestartLauncher(executable, directory, staging);
+                    }
+                    else
+                    {
+                        Log.Warn("已保留校验通过的更新，下次手动启动时重试替换。");
+                        using var previous = StartExecutable(executable, directory, "/update-deferred");
+                    }
                 }
             }
             catch (Exception ex)
             {
                 Log.Warn($"更新未能完成：{ex.Message}");
-                MessageBox.Show("启动器更新未完成，请关闭其他 Launcher 窗口后重试。"
+                MessageBox.Show("启动器更新未完成，请关闭其他 Launcher 窗口后重新打开。"
                     + (File.Exists(backup) ? $"\n\n旧版备份：{backup}" : $"\n\n{ex.Message}"),
                     "启动器更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -175,7 +306,7 @@ namespace KartRider
 
         private static bool IsHexDigest(string value, int length)
         {
-            if (value.Length != length) return false;
+            if (value?.Length != length) return false;
             foreach (char c in value)
                 if (!Uri.IsHexDigit(c)) return false;
             return true;
@@ -224,6 +355,11 @@ namespace KartRider
             }
             catch (ArgumentException) { return true; }
             catch (InvalidOperationException) { return true; }
+            catch (Win32Exception ex)
+            {
+                // 旧进程可能恰好在读取启动时间时退出。
+                return ex.NativeErrorCode == 2 || (!OperatingSystem.IsWindows() && ex.NativeErrorCode == 3);
+            }
         }
 
         private static void RestartLauncher(string executable, string directory, string staging, bool verifyStartup = false)

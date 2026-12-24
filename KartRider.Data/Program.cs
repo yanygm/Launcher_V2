@@ -76,8 +76,9 @@ namespace KartRider
 
             // 自更新重启后跳过本轮检查；主窗口成功打开时再清理旧版备份。
             bool isUpdatedRestart = args.Length > 0 && string.Equals(args[0], "/updated", StringComparison.OrdinalIgnoreCase);
+            bool isDeferredRestart = args.Length > 0 && string.Equals(args[0], "/update-deferred", StringComparison.OrdinalIgnoreCase);
 
-            if (args.Length > 0 && !isUpdatedRestart)
+            if (args.Length > 0 && !isUpdatedRestart && !isDeferredRestart)
             {
                 RhoPacker.PackTool(args);
             }
@@ -90,7 +91,9 @@ namespace KartRider
                 OnlineTimeEvent.LoadConfig(FileName.OnlineTimeEvent_LoadFile);
                 ClientItemRules.SetEnabled(!noKartRules);
                 // 检查更新：AutoUpdate 开启时静默更新，关闭时弹窗提示
-                if (!isUpdatedRestart && await Update.UpdateDataAsync(ProfileService.SettingConfig.AutoUpdate))
+                if (isDeferredRestart)
+                    Console.WriteLine("Launcher 更新已暂存，下次手动打开时会重试替换。");
+                if (!isUpdatedRestart && !isDeferredRestart && await Update.UpdateDataAsync(ProfileService.SettingConfig.AutoUpdate))
                     return;
                 string TCGame = "HKEY_CURRENT_USER\\Software\\TCGame\\kart";
                 string RootDirectory = (string)Registry.GetValue(TCGame, "gamepath", null);
