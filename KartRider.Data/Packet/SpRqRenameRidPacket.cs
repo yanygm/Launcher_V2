@@ -42,19 +42,15 @@ namespace KartRider.Packet
                 return true;
             }
 
-            if (!FileName.FileNames.ContainsKey(oldNickname))
+            if (!ClientSession.IsSafeNickname(oldNickname))
             {
-                // 旧昵称未加载，拒绝改名
-                using (OutPacket outPacket = new OutPacket("SpRpRenameRidPacket"))
-                {
-                    outPacket.WriteInt(1);
-                    session.Client.Send(outPacket);
-                }
+                SendResult(session, 1);
                 return true;
             }
-            var filename = FileName.FileNames[oldNickname];
+            // 改名会清除文件路径缓存，同一会话下次改名应按固定 ID 校验实际档案。
+            string oldfile = Path.GetFullPath(Path.Combine(FileName.ProfileDir, oldNickname));
             string newfile = Path.GetFullPath(Path.Combine(FileName.ProfileDir, newNickname));
-            if (!ClientSession.IsUnderProfileDir(newfile))
+            if (!ClientSession.IsUnderProfileDir(oldfile) || !ClientSession.IsUnderProfileDir(newfile))
             {
                 Log.Warn($"[Rename] 目标路径越界: {newfile}");
                 using (OutPacket outPacket = new OutPacket("SpRpRenameRidPacket"))
@@ -68,7 +64,7 @@ namespace KartRider.Packet
             uint userNo;
             lock (ClubStore.Gate)
             {
-                if (!Directory.Exists(filename.NicknameDir) || Directory.Exists(newfile))
+                if (!Directory.Exists(oldfile) || Directory.Exists(newfile))
                 {
                     SendResult(session, 1);
                     return true;
@@ -89,7 +85,7 @@ namespace KartRider.Packet
                     }
                     TrackRankData.PreparePlayerRename(userNo, oldNickname);
                     AdminWeb.PreparePlayerRename(userNo, oldNickname);
-                    ClientManager.MovePlayerProfile(userNo, oldNickname, newNickname, filename.NicknameDir, newfile);
+                    ClientManager.MovePlayerProfile(userNo, oldNickname, newNickname, oldfile, newfile);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

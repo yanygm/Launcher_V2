@@ -552,6 +552,16 @@ public static class ClientManager
 
     public static string GetNickname(uint UserNO) => PlayerIdentity.FindName(UserNO);
 
+    /// <summary>按当前昵称查找固定 ID，不分配档案，也不解析旧昵称。</summary>
+    public static uint FindCurrentUserNo(string nickname) => PlayerIdentity.FindCurrent(nickname);
+
+    /// <summary>迁移旧账号：仅匹配同名的现有档案，必要时补固定 ID。</summary>
+    public static uint GetLegacyAccountPlayer(string nickname) => PlayerIdentity.GetLegacyAccountPlayer(nickname);
+
+    /// <summary>认证后为新账号分配角色；已有角色及历史别名不能被新账号认领。</summary>
+    public static uint CreateAccountPlayer(string nickname, Func<uint, bool> bindAccount) =>
+        PlayerIdentity.CreateAccountPlayer(nickname, bindAccount);
+
     internal static void MovePlayerProfile(uint userNo, string oldName, string newName, string oldPath, string newPath)
     {
         lock (QuestProgress.ProgressLock)

@@ -142,6 +142,54 @@ internal static class PlayerIdentity
         }
     }
 
+    internal static uint GetLegacyAccountPlayer(string nickname)
+    {
+        if (!ClientSession.IsSafeNickname(nickname)) return 0;
+        lock (QuestProgress.ProgressLock)
+        lock (Gate)
+        {
+            Load();
+            if (ByName.TryGetValue(nickname, out uint id)) return id;
+            if (RenamedTo.ContainsKey(nickname) || DuplicateNames.Contains(nickname)
+                || !File.Exists(Path.Combine(_loadedRoot, nickname, "Launcher.json"))
+                || !Directory.EnumerateDirectories(_loadedRoot).Any(path => Path.GetFileName(path) == nickname))
+                return 0;
+            return GetOrCreate(nickname);
+        }
+    }
+
+    internal static uint CreateAccountPlayer(string nickname, Func<uint, bool> bindAccount)
+    {
+        if (!ClientSession.IsSafeNickname(nickname)) return 0;
+        lock (QuestProgress.ProgressLock)
+        lock (Gate)
+        {
+            Load();
+            string path = Path.Combine(_loadedRoot, nickname);
+            if (ByName.ContainsKey(nickname) || RenamedTo.ContainsKey(nickname) || Directory.Exists(path)) return 0;
+
+            uint id = GetOrCreate(nickname);
+            bool bound = false;
+            try
+            {
+                bound = bindAccount(id);
+                return bound ? id : 0;
+            }
+            finally
+            {
+                if (!bound)
+                {
+                    // 此目录由本次创建。分配计数器不回退，避免重用固定 ID。
+                    Directory.Delete(path, recursive: true);
+                    ByName.Remove(nickname);
+                    ById.Remove(id);
+                    FileName.Forget(nickname);
+                    ProfileService.Forget(nickname);
+                }
+            }
+        }
+    }
+
     internal static void MoveProfile(uint userNo, string oldName, string newName, string oldPath, string newPath)
     {
         lock (Gate)
@@ -149,7 +197,22 @@ internal static class PlayerIdentity
             if (userNo == 0 || FindCurrent(oldName) != userNo)
                 throw new IOException($"改名前的账号身份已变化：{oldName}");
             if (ByName.ContainsKey(newName)) throw new IOException($"目标昵称已分配 ID：{newName}");
+            if (!File.Exists(Path.Combine(oldPath, "Launcher.json")))
+                throw new IOException($"改名前缺少玩家档案：{oldName}");
+
             Directory.Move(oldPath, newPath);
+            try
+            {
+                if (ServiceRegistry.GetService("AccountNicknameSync") is Func<uint, string, string, bool> sync
+                    && !sync(userNo, oldName, newName))
+                    throw new IOException($"账号昵称无法同步：{oldName} → {newName}");
+            }
+            catch (Exception ex)
+            {
+                Directory.Move(newPath, oldPath);
+                throw new IOException($"账号昵称同步失败：{oldName} → {newName}", ex);
+            }
+
             if (Directory.Exists(oldPath))
             {
                 // 兜底：改名后旧档案目录必须消失，避免下次扫描又把旧昵称当成独立玩家。
@@ -163,11 +226,6 @@ internal static class PlayerIdentity
                     Log.Error($"[Rename] 旧档案目录未能删除: {oldPath}", ex);
                 }
             }
-            if (!File.Exists(Path.Combine(newPath, "Launcher.json")))
-            {
-                throw new IOException($"改名后缺少玩家档案：{newName}");
-            }
-
             ByName.Remove(oldName);
             ByName.Add(newName, userNo);
             ById[userNo] = newName;
