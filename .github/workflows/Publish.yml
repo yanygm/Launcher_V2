@@ -26,7 +26,9 @@ jobs:
 
     - name: Publish_win-x64
       id: publish
-      run: dotnet publish Launcher.csproj --runtime win-x64 -p:PublishSingleFile=true -p:AssemblyName=Launcher -o PublishedWinExe -c Release --no-self-contained
+      run: |
+        dotnet publish Launcher.csproj --runtime win-x64 -p:PublishSingleFile=true -p:AssemblyName=Launcher -o PublishedWinExe -c Release --no-self-contained
+        date -u +'%Y-%m-%dT%H:%M:%SZ' > PublishedWinExe/Launcher.build-time.txt
 
     - name: Checkout web branch
       uses: actions/checkout@v6
@@ -38,10 +40,11 @@ jobs:
       working-directory: WebOutput
       run: |
         cp ../PublishedWinExe/Launcher.exe Launcher.exe
+        cp ../PublishedWinExe/Launcher.build-time.txt Launcher.build-time.txt
         md5sum Launcher.exe | cut -d ' ' -f 1 > Launcher.exe.md5
         sha256sum Launcher.exe | cut -d ' ' -f 1 > Launcher.exe.sha256
 
-        git add -- Launcher.exe Launcher.exe.md5 Launcher.exe.sha256
+        git add -- Launcher.exe Launcher.exe.md5 Launcher.exe.sha256 Launcher.build-time.txt
         if git diff --cached --quiet; then
           exit 0
         fi
