@@ -72,7 +72,7 @@ public class PatchManager
             var content = await File.ReadAllTextAsync(PatchListPath);
             var lines = content.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
             var items = ParsePatchLines(lines);
-            Log.Info($"获取到 {items.Count} 个文件，开始校验更新...\n");
+            Log.Info($"获取到 {items.Count} 个文件");
 
             // 第一阶段：并行校验所有文件，收集需要下载的文件
             Log.Info($"开始并行校验文件...");
@@ -93,18 +93,19 @@ public class PatchManager
                     }
                     else
                     {
-                        Log.Info($"[{checkedCount}/{items.Count}] {item.LocalPath} 已最新");
+                        Log.Debug($"[{checkedCount}/{items.Count}] {item.LocalPath} 已最新");
                     }
                 }
             });
 
-            Log.Info($"\n校验完成：{items.Count - filesToDownload.Count} 个文件已最新，{filesToDownload.Count} 个文件需要下载\n");
+            Log.Info($"校验完成：{items.Count - filesToDownload.Count} 个文件已最新，{filesToDownload.Count} 个文件需要下载");
 
             // 第二阶段：限制并发数并行下载
+            int failedDownloads = 0;
             if (filesToDownload.Count > 0)
             {
-                Log.Info($"开始并行下载（最多 {MaxParallelDownloads} 个文件同时下载）...\n");
-                var semaphore = new SemaphoreSlim(MaxParallelDownloads);
+                Log.Info($"开始并行下载（最多 {MaxParallelDownloads} 个文件同时下载）...");
+                using var semaphore = new SemaphoreSlim(MaxParallelDownloads);
                 var downloadTasks = filesToDownload.Select(async item =>
                 {
                     await semaphore.WaitAsync();
@@ -112,11 +113,12 @@ public class PatchManager
                     {
                         Log.Info($"[下载开始] {item.LocalPath}");
                         await ProcessFileDownloadAsync(item, baseUri, TempPath, gamePath);
-                        Log.Info($"[下载完成] {item.LocalPath}");
+                        Log.Info($"[更新成功] {item.LocalPath}");
                     }
                     catch (Exception ex)
                     {
-                        Log.Info($"[下载失败] {item.LocalPath}: {ex.Message}");
+                        Interlocked.Increment(ref failedDownloads);
+                        Log.Warn($"[更新失败] {item.LocalPath}: {ex.Message}");
                     }
                     finally
                     {
@@ -127,14 +129,14 @@ public class PatchManager
                 await Task.WhenAll(downloadTasks);
             }
 
-            Log.Info($"\n=== 全部更新完成 ===");
+            Log.Info($"游戏文件更新结束：成功 {filesToDownload.Count - failedDownloads} 个，失败 {failedDownloads} 个");
 
             // NT.txf 已包含全部条目，直接以它为基准生成 LK.txf，并与原 LK.txf 对比标注变化
             try
             {
                 if (File.Exists(PatchListPath))
                 {
-                    Log.Info($"\n=== 生成补丁列表 LK.txf（与本地 LK.txf 对比）===");
+                    Log.Info("生成补丁列表 LK.txf（与本地 LK.txf 对比）...");
                     WritePatchList(LocalPatchListPath, originalPatchLines, items);
 
                     File.Delete(PatchListPath);
@@ -202,7 +204,7 @@ public class PatchManager
         }
     }
 
-    // 仅执行下载和安装（不校验）
+    // 下载、校验并安装需要更新的文件
     private async Task ProcessFileDownloadAsync(PatchItem item, Uri baseUri, string TempPath, string gamePath)
     {
         string localFilePath = item.LocalPath.Replace('/', Path.DirectorySeparatorChar);
@@ -212,38 +214,27 @@ public class PatchManager
         Uri fullUri = new Uri(baseUri, item.LocalPath);
         string url = fullUri.ToString();
 
-        try
+        // 确保临时目录存在
+        var tempDir = Path.GetDirectoryName(tempFile);
+        if (!Directory.Exists(tempDir))
+            Directory.CreateDirectory(tempDir);
+
+        await DownloadWithRetryAsync(url, tempFile, item.TotalSize, item.LocalPath);
+
+        var downMd5 = await Task.Run(() => GetFileMd5(tempFile));
+        if (!string.Equals(downMd5, item.ServerMd5, StringComparison.OrdinalIgnoreCase))
         {
-            // 确保临时目录存在
-            var tempDir = Path.GetDirectoryName(tempFile);
-            if (!Directory.Exists(tempDir))
-                Directory.CreateDirectory(tempDir);
-
-            // 下载文件
-            await DownloadWithRetryAsync(url, tempFile, item.TotalSize);
-
-            // 校验下载文件MD5
-            var downMd5 = await Task.Run(() => GetFileMd5(tempFile));
-            if (!string.Equals(downMd5, item.ServerMd5, StringComparison.OrdinalIgnoreCase))
-            {
-                Log.Info($"  {item.LocalPath} 下载MD5校验失败！");
-                File.Delete(tempFile);
-                throw new Exception("MD5校验失败");
-            }
-
-            // 移动到目标位置
-            var dir = Path.GetDirectoryName(filePath);
-            if (!Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-            if (File.Exists(filePath))
-                File.Delete(filePath);
-            File.Move(tempFile, filePath);
+            File.Delete(tempFile);
+            throw new Exception("MD5校验失败");
         }
-        catch (Exception ex)
-        {
-            Log.Info($"  {item.LocalPath} 处理失败：{ex.Message}");
-            throw;
-        }
+
+        // 移动到目标位置
+        var dir = Path.GetDirectoryName(filePath);
+        if (!Directory.Exists(dir))
+            Directory.CreateDirectory(dir);
+        if (File.Exists(filePath))
+            File.Delete(filePath);
+        File.Move(tempFile, filePath);
     }
 
     /// <summary>
@@ -365,7 +356,7 @@ public class PatchManager
                 Directory.CreateDirectory(tempDir);
 
             // 下载文件
-            await DownloadWithRetryAsync(url, tempFile, item.TotalSize);
+            await DownloadWithRetryAsync(url, tempFile, item.TotalSize, item.LocalPath);
 
             // 校验MD5
             Log.Info($"→ 校验下载文件MD5...");
@@ -395,97 +386,98 @@ public class PatchManager
         }
     }
 
-    private async Task DownloadWithRetryAsync(string url, string path, long total)
+    private async Task DownloadWithRetryAsync(string url, string path, long total, string displayPath)
     {
-        for (int i = 0; i < MaxRetryCount; i++)
+        var console = CachedConsoleWriter.cachedWriter;
+        var row = new object();
+        try
         {
-            try
+            for (int attempt = 1; ; attempt++)
             {
-                // 单线程下载（服务器不支持多线程）
-                await SingleThreadDownloadAsync(url, path, total);
-                return;
-            }
-            catch (Exception ex)
-            {
-                Log.Info($"\n→ 下载失败 ({i + 1}/{MaxRetryCount}): {ex.Message}");
-                if (i < MaxRetryCount - 1)
-                    await Task.Delay(1000 * (i + 1));
+                try
+                {
+                    console?.ShowProgress(row, $"[连接中] {displayPath}");
+                    await SingleThreadDownloadAsync(url, path, total, displayPath, console, row);
+                    return;
+                }
+                catch (Exception ex) when (attempt < MaxRetryCount)
+                {
+                    console?.ShowProgress(row, $"[等待重试] {displayPath}");
+                    Log.Warn($"[准备重试 {attempt + 1}/{MaxRetryCount}] {displayPath}: {ex.Message}");
+                    await Task.Delay(1000 * attempt);
+                }
             }
         }
-        throw new Exception("重试失败");
+        finally
+        {
+            console?.RemoveProgress(row);
+        }
     }
 
     // 单线程下载（服务器不支持多线程），带进度显示
-    private async Task SingleThreadDownloadAsync(string url, string savePath, long totalSize = 0)
+    private async Task SingleThreadDownloadAsync(string url, string savePath, long totalSize, string displayPath,
+        CachedConsoleWriter console, object row)
     {
-        var fileName = Path.GetFileName(savePath);
-        var startTime = DateTime.Now;
-
-        Log.Info($"→ 开始下载: {url}");
+        var timer = Stopwatch.StartNew();
 
         // 使用 WebRequest 替代 HttpClient，避免同步上下文问题
-        try
+        var request = (HttpWebRequest)WebRequest.Create(url);
+        request.Timeout = 600000; // 10分钟
+        request.ReadWriteTimeout = 600000;
+        request.KeepAlive = true;
+
+        using var response = (HttpWebResponse)await request.GetResponseAsync();
+
+        if (response.StatusCode != HttpStatusCode.OK)
         {
-            var request = (HttpWebRequest)WebRequest.Create(url);
-            request.Timeout = 600000; // 10分钟
-            request.ReadWriteTimeout = 600000;
-            request.KeepAlive = true;
+            throw new Exception($"HTTP错误: {response.StatusCode}");
+        }
 
-            using var response = (HttpWebResponse)await request.GetResponseAsync();
+        var totalBytes = response.ContentLength > 0 ? response.ContentLength : totalSize;
 
-            if (response.StatusCode != HttpStatusCode.OK)
+        using var responseStream = response.GetResponseStream();
+        using var fileStream = new FileStream(savePath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
+
+        var buffer = new byte[8192];
+        long downloadedBytes = 0;
+        long lastReportedBytes = 0;
+        var lastReportTime = timer.Elapsed;
+        var lastFallbackReport = TimeSpan.Zero;
+
+        while (true)
+        {
+            int read = await responseStream.ReadAsync(buffer, 0, buffer.Length);
+            if (read == 0) break;
+
+            await fileStream.WriteAsync(buffer, 0, read);
+            downloadedBytes += read;
+
+            // 限制刷新频率，文件下载得再快也不会刷屏。
+            var now = timer.Elapsed;
+            double seconds = (now - lastReportTime).TotalSeconds;
+
+            if (seconds >= 0.5)
             {
-                throw new Exception($"HTTP错误: {response.StatusCode}");
-            }
-
-            var totalBytes = response.ContentLength > 0 ? response.ContentLength : totalSize;
-
-            using var responseStream = response.GetResponseStream();
-            using var fileStream = new FileStream(savePath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
-
-            var buffer = new byte[8192];
-            long downloadedBytes = 0;
-            long lastReportedBytes = 0;
-            var lastReportTime = DateTime.Now;
-
-            while (true)
-            {
-                int read = await responseStream.ReadAsync(buffer, 0, buffer.Length);
-                if (read == 0) break;
-
-                await fileStream.WriteAsync(buffer, 0, read);
-                downloadedBytes += read;
-
-                // 每 500ms 或每下载 1MB 更新一次显示
-                var now = DateTime.Now;
-                var timeDiff = (now - lastReportTime).TotalMilliseconds;
-                var bytesDiff = downloadedBytes - lastReportedBytes;
-
-                if (timeDiff >= 500 || bytesDiff >= 1024 * 1024)
+                string size = FormatBytes(downloadedBytes);
+                string progress = totalBytes > 0
+                    ? $"{Math.Min(1, (double)downloadedBytes / totalBytes):P0} {size}/{FormatBytes(totalBytes)}"
+                    : size;
+                string speed = FormatSpeed((downloadedBytes - lastReportedBytes) / seconds);
+                string message = $"[下载] {progress} · {speed} · {displayPath}";
+                if (console?.ShowProgress(row, message) != true
+                    && now - lastFallbackReport >= TimeSpan.FromSeconds(5))
                 {
-                    var speed = bytesDiff / (timeDiff / 1000.0);
-                    var speedText = FormatSpeed(speed);
-                    var progressText = totalBytes > 0
-                        ? $"{(int)((double)downloadedBytes / totalBytes * 100)}%"
-                        : $"{FormatBytes(downloadedBytes)}";
-                    var totalText = totalBytes > 0 ? $" / {FormatBytes(totalBytes)}" : "";
-
-                    Console.Write($"\r→ 下载 {fileName}: {progressText}{totalText} [{speedText}]       ");
-
-                    lastReportTime = now;
-                    lastReportedBytes = downloadedBytes;
+                    Log.Info(message);
+                    lastFallbackReport = now;
                 }
-            }
 
-            var elapsed = DateTime.Now - startTime;
-            var avgSpeed = downloadedBytes / elapsed.TotalSeconds;
-            Log.Info($"\r→ 下载 {fileName}: 完成 [{FormatBytes(downloadedBytes)}] [{FormatSpeed(avgSpeed)}]       ");
+                lastReportTime = now;
+                lastReportedBytes = downloadedBytes;
+            }
         }
-        catch (Exception ex)
-        {
-            Log.Info($"\n→ 下载异常: {ex.GetType().Name}: {ex.Message}");
-            throw;
-        }
+
+        double avgSpeed = downloadedBytes / Math.Max(timer.Elapsed.TotalSeconds, 0.001);
+        Log.Debug($"[传输完成] {displayPath}: {FormatBytes(downloadedBytes)} · {FormatSpeed(avgSpeed)}");
     }
 
     // 格式化字节大小

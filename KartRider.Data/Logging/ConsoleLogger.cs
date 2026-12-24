@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using KartRider.Logging;
 
 namespace KartRider.Logging
 {
@@ -23,10 +22,15 @@ namespace KartRider.Logging
         private readonly TextWriter _originalOut;
         private readonly Queue<string> _lines = new Queue<string>(1024);
         private readonly object _gate = new object();
+        private readonly Dictionary<object, string> _progressRows = new();
+        private int _drawnRows;
+        private int _drawnWidth;
+        private bool _canDrawProgress;
 
         public CachedConsoleWriter(TextWriter originalOut)
         {
             _originalOut = originalOut;
+            _canDrawProgress = OperatingSystem.IsWindows() && !Console.IsOutputRedirected;
         }
 
         public override Encoding Encoding => _originalOut.Encoding;
@@ -55,40 +59,133 @@ namespace KartRider.Logging
             }
         }
 
-        public override void Write(char value)
+        public override void Write(char value) => Write(value.ToString());
+
+        public override void Write(string value) => WriteOutput(value, newline: false);
+
+        public override void WriteLine(string value) => WriteOutput(value, newline: true);
+
+        public override void WriteLine() => WriteOutput(null, newline: true);
+
+        private void WriteOutput(string value, bool newline)
         {
-            try
+            lock (_gate)
             {
-                _originalOut.Write(value);
+                EraseProgress();
+                try
+                {
+                    if (newline)
+                        _originalOut.WriteLine(value);
+                    else
+                        _originalOut.Write(value);
+                }
+                catch
+                {
+                }
+                Append(value);
+                DrawProgress();
             }
-            catch
-            {
-            }
-            Append(value.ToString());
         }
 
-        public override void Write(string value)
+        internal bool ShowProgress(object key, string text)
         {
-            try
+            lock (_gate)
             {
-                _originalOut.Write(value);
+                if (!_canDrawProgress)
+                    return false;
+
+                _progressRows[key] = text;
+                EraseProgress();
+                DrawProgress();
+                return _canDrawProgress;
             }
-            catch
-            {
-            }
-            Append(value);
         }
 
-        public override void WriteLine(string value)
+        internal void RemoveProgress(object key)
         {
+            lock (_gate)
+            {
+                if (_progressRows.Remove(key))
+                {
+                    EraseProgress();
+                    DrawProgress();
+                }
+            }
+        }
+
+        // 进度块始终在普通日志下方，光标停在块后的空白行。
+        // 普通输出、进度刷新共用同一把锁，进度帧不进入日志缓存。
+        private void EraseProgress()
+        {
+            if (_drawnRows == 0)
+                return;
+
             try
             {
-                _originalOut.WriteLine(value);
+                var (_, bottom) = Console.GetCursorPosition();
+                int top = Math.Max(0, bottom - _drawnRows);
+                string blank = new string(' ', Math.Min(_drawnWidth, Console.BufferWidth - 1));
+                for (int row = top; row < bottom; row++)
+                {
+                    Console.SetCursorPosition(0, row);
+                    _originalOut.Write(blank);
+                }
+                Console.SetCursorPosition(0, top);
             }
-            catch
+            catch (Exception ex) when (ex is IOException or ArgumentOutOfRangeException or InvalidOperationException)
             {
+                _canDrawProgress = false;
             }
-            Append(value);
+            finally
+            {
+                _drawnRows = 0;
+            }
+        }
+
+        private void DrawProgress()
+        {
+            if (!_canDrawProgress || _progressRows.Count == 0)
+                return;
+
+            try
+            {
+                if (Console.CursorLeft != 0)
+                    return; // 等普通输出写完当前行，避免切断一条日志。
+
+                int width = Math.Min(Console.WindowWidth, Console.BufferWidth) - 1;
+                int maxRows = Math.Min(Console.WindowHeight, Console.BufferHeight) - 1;
+                if (width <= 0 || _progressRows.Count > maxRows)
+                {
+                    _canDrawProgress = false;
+                    return;
+                }
+
+                _drawnWidth = width;
+                foreach (string text in _progressRows.Values)
+                {
+                    _originalOut.WriteLine(FitProgressRow(text, width));
+                    _drawnRows++;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentOutOfRangeException or InvalidOperationException)
+            {
+                _drawnRows = 0;
+                _canDrawProgress = false;
+            }
+        }
+
+        private static string FitProgressRow(string text, int width)
+        {
+            var row = new StringBuilder();
+            foreach (var rune in text.EnumerateRunes())
+            {
+                // 保守地为非 ASCII 字符留两列，避免中文路径撑到下一行。
+                width -= rune.IsAscii ? 1 : 2;
+                if (width < 0)
+                    break;
+                row.Append(Rune.IsControl(rune) ? " " : rune.ToString());
+            }
+            return row.ToString();
         }
 
         private void Append(string text)
@@ -101,14 +198,11 @@ namespace KartRider.Logging
             {
                 text = text.Substring(0, MaxLineLength) + "…(截断)";
             }
-            lock (_gate)
+            if (_lines.Count >= MaxLines)
             {
-                if (_lines.Count >= MaxLines)
-                {
-                    _lines.Dequeue();
-                }
-                _lines.Enqueue(text.TrimEnd('\r', '\n'));
+                _lines.Dequeue();
             }
+            _lines.Enqueue(text.TrimEnd('\r', '\n'));
         }
 
         public static void SaveToFile()
