@@ -480,6 +480,10 @@ public static class ClientItemRules
                     continue;
                 }
 
+                // 2026-12-25 正式版：同时从同一份权威 item.kml 提取12代改装固有冲突能力键，
+                // 不再在 Restict 处理器里按车号硬编码。
+                Kart12TuningRestrictions.RegisterIntrinsicEffect(kartId, effect);
+
                 KartRule rule = effect.IndexOf('[') >= 0 ? Parse(kartId, effect) : ParsePlainText(kartId, effect, ref plainRules);
                 if (rule != null)
                 {

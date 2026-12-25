@@ -1,4 +1,4 @@
-using ExcData;
+﻿using ExcData;
 using KartRider;
 using KartRider.Common.Network;
 using KartRider.Common.Utilities;
@@ -44,34 +44,20 @@ namespace KartRider.Packet
             var existingParts = Level12List.FirstOrDefault(level12 => level12.ID == kart && level12.SN == sn);
             if (existingParts != null)
             {
+                // 2026-12-25 正式版：返回官服同格式的两个禁用列表（固有列表来自 item.kml 能力键分类）。
+                // 禁用项用技能idx（17/21/16/20），不是tuneGroup。只读查询，绝不在这里改等级/点数。
+                int[] intrinsicBlocked = Kart12TuningRestrictions.GetIntrinsicBlockedSkills(kart);
+                int[] selectedBlocked = Kart12TuningRestrictions.GetSelectedConflictBlockedSkills(
+                    existingParts.Skill1, existingParts.Skill2, existingParts.Skill3);
+                Log.Info($"[TuneRestrict] {session.Client.Nickname} kart={kart} sn={sn} field={field} 固有禁用=[{string.Join(",", intrinsicBlocked)}] 已选互斥=[{string.Join(",", selectedBlocked)}]");
+
                 using (OutPacket outPacket = new OutPacket("PrKart12RestictTuningSkill"))
                 {
-                    outPacket.WriteShort(kart);
-                    outPacket.WriteShort(sn);
-                    outPacket.WriteInt(0);
-                    outPacket.WriteInt(0);
-                    outPacket.WriteInt(field);
+                    Kart12TuningRestrictions.WriteRestrictReply(
+                        outPacket, kart, sn, field,
+                        existingParts.Skill1, existingParts.Skill2, existingParts.Skill3);
                     session.Client.Send(outPacket);
                 }
-                short point = existingParts.SkillPoints;
-                short skill = 0;
-                short skilllevel = 0;
-                switch (field)
-                {
-                    case 1:
-                        skill = existingParts.Skill1;
-                        skilllevel = existingParts.SkillGrade1;
-                        break;
-                    case 2:
-                        skill = existingParts.Skill2;
-                        skilllevel = existingParts.SkillGrade2;
-                        break;
-                    case 3:
-                        skill = existingParts.Skill3;
-                        skilllevel = existingParts.SkillGrade3;
-                        break;
-                }
-                KartExcData.AddLevel12List(session.Client.Nickname, kart, sn, -1, (short)field, skill, 0, (short)(point + skilllevel));
             }
             return true;
         }

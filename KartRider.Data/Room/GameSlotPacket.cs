@@ -72,26 +72,86 @@ public class SlotData
                 bool angelCapped = room.MiniRareCount(id, 11) >= ItemRule.RareCapPerGame;
                 bool forceCapped = room.MiniRareCount(id, 25) >= ItemRule.RareCapPerGame;
                 // 统一由服务端抽签（type=2 时 skill2 是“被切换的道具”，不能直接回给客户端）
-                // type==2 = 更换道具（变更卡）：新道具不能还是被更换的那一个，
-                // 否则客户端表现为「用了变更卡但道具没变」。
                 short excludeSkill = type == 2 ? skill2 : (short)0;
+                // 2026-12-24 正式版：
+                // 官服第二轮抓包 frame3269/3270 是「转换卡原道具6 → 先抽到6 → Gain转成18」。
+                // 原道具若是当前生效 Gain 的源，先允许它在换卡抽签里出现；抽中后由下面的
+                // TryRoll 决定是否转成不同道具。若改装没命中，再按旧规则排除原道具重抽，
+                // 保证玩家不会看到“用了转换卡却没变化”。只改普通道具赛路径，迷你赛不动。
+                bool allowOriginalForTune = false;
+                if (type == 2 && excludeSkill != 0 && !isMini && !isAccel)
+                {
+                    var riderBeforeRoll = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.RiderItem;
+                    List<TuneEffect> tuneEffectsBeforeRoll = KartTuneTable.GetPlayerEffects(
+                        Parent.Client.Nickname, riderBeforeRoll?.Set_Kart ?? 0, riderBeforeRoll?.Set_KartSN ?? 0);
+                    foreach (TuneEffect effect in tuneEffectsBeforeRoll)
+                    {
+                        if (effect == null || effect.Kind != TuneEffectKind.Gain || effect.Prob <= 0 || effect.BoxOnly)
+                        {
+                            continue;
+                        }
+                        if (effect.TryGetTarget(excludeSkill, out short tunedBeforeRoll)
+                            && tunedBeforeRoll > 0 && tunedBeforeRoll != excludeSkill)
+                        {
+                            allowOriginalForTune = true;
+                            break;
+                        }
+                    }
+                }
+                short rollExcludeSkill = allowOriginalForTune ? (short)0 : excludeSkill;
                 short rolled = isAccel
-                    ? ItemRule.RollMiniAccel(playerCount, rank, excludeSkill)
+                    ? ItemRule.RollMiniAccel(playerCount, rank, rollExcludeSkill)
                     : (isMini
-                        ? ItemRule.RollMini(playerCount, rank, angelCapped, forceCapped, excludeSkill)
-                        : ItemRule.Roll(room.GameType, playerCount, rank, rareCapped, excludeSkill));
+                        ? ItemRule.RollMini(playerCount, rank, angelCapped, forceCapped, rollExcludeSkill)
+                        : ItemRule.Roll(room.GameType, playerCount, rank, rareCapped, rollExcludeSkill));
                 short skill = rolled;
                 bool tuneConverted = false;
+                TuneEffect tuneGainHit = null;
+                short tuneGainTo = 0;
+
+                // ① 改装「获得即转换」仍按抽签原值 rolled 判定。先跑这一层，后续若换卡抽到原道具
+                // 但改装没中，可以重新抽；反向地图替换/车词条/非法道具过滤仍会在其后执行。
+                List<TuneEffect> tuneEffects = null;
+                if (type == 1 || type == 2)
+                {
+                    var rider = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.RiderItem;
+                    tuneEffects = KartTuneTable.GetPlayerEffects(Parent.Client.Nickname, rider?.Set_Kart ?? 0, rider?.Set_KartSN ?? 0);
+                    if (KartTuneTable.TryRoll(tuneEffects, rolled, TuneEffectKind.Gain, type == 1, out TuneEffect tuneHit, out short tuneTo))
+                    {
+                        skill = tuneTo;
+                        tuneConverted = true;
+                        tuneGainHit = tuneHit;
+                        tuneGainTo = tuneTo;
+                    }
+                }
+
+                if (type == 2 && allowOriginalForTune && rolled == excludeSkill && !tuneConverted)
+                {
+                    // 原道具只是多给了一次被改装置换的机会；没命中就恢复旧行为，排除原道具重抽。
+                    Log.Debug($"[TuneCompat] {Parent.Client.Nickname} 换卡先抽到原道具 {excludeSkill} 但 Gain 未触发，排除原道具重抽");
+                    rolled = ItemRule.Roll(room.GameType, playerCount, rank, rareCapped, excludeSkill);
+                    skill = rolled;
+                    tuneConverted = false;
+                    tuneGainHit = null;
+                    tuneGainTo = 0;
+                    if (KartTuneTable.TryRoll(tuneEffects, rolled, TuneEffectKind.Gain, false, out TuneEffect tuneHit2, out short tuneTo2))
+                    {
+                        skill = tuneTo2;
+                        tuneConverted = true;
+                        tuneGainHit = tuneHit2;
+                        tuneGainTo = tuneTo2;
+                    }
+                }
+
                 if (excludeSkill != 0)
                 {
-                    Log.Debug($"[ItemRule] {Parent.Client.Nickname} 更换道具：原 {excludeSkill} → 新 {rolled}");
+                    Log.Debug($"[ItemRule] {Parent.Client.Nickname} 更换道具：原 {excludeSkill} → 抽中 {rolled} → 最终前 {skill}");
                 }
 
                 // ⓪ 反方向地图道具替换：大魔王(2) → R博士(23)。
                 //    依据客户端 item/slot/transform@zz.xml 的 isReverse='true' 规则（100%）。
-                //    只是一个“中间层”：换成 R博士之后，后面的 ①改装 / ②transformByKart / ③车词条
+                //    只是一个“中间层”：换成 R博士之后，后面的改装 / transformByKart / 车词条
                 //    看到的都是 23，而 23 不是任何规则的源道具，所以自然不会再被转换。
-                //    （② 也因此必须用 skill 而不是 rolled 查表，见下。）
                 if (type == 1 || type == 2)
                 {
                     short reversed = ItemRule.ReverseConvert(rolled, RandomTrack.IsReverseTrack(room.trackTemp));
@@ -100,22 +160,9 @@ public class SlotData
                         Log.Info($"[Transform] 反向图 {Parent.Client.Nickname}：{rolled} → {reversed}");
                         skill = reversed;
                     }
-                }
-
-                // ① 12 代车改装（kart12 tuning）的「获得即转换」：如 加速器→警灯、香蕉→水地雷。
-                //    按“刚获得的那件道具”判定，并且**排在最前面**：
-                //    改装对“所有获得途径”生效，不能等 kart 词条把源道具改掉之后再查（否则源就没了）。
-                //    注：改装表里 devil/newDevil 只有 EnchanterShield（防御），没有 Gain 规则，
-                //        所以反向图换成 23 之后这里用 rolled 也命中不了；将来若加了「获得大魔王→X」的
-                //        Gain 词条，要像 ② 一样改成用 skill 查。
-                if (type == 1 || type == 2)
-                {
-                    var rider = ProfileService.GetProfileConfig(Parent.Client.Nickname)?.RiderItem;
-                    List<TuneEffect> tuneEffects = KartTuneTable.GetPlayerEffects(Parent.Client.Nickname, rider?.Set_Kart ?? 0, rider?.Set_KartSN ?? 0);
-                    if (KartTuneTable.TryRoll(tuneEffects, rolled, TuneEffectKind.Gain, type == 1, out TuneEffect tuneHit, out short tuneTo))
+                    if (tuneConverted)
                     {
-                        skill = tuneTo;
-                        tuneConverted = true;
+                        skill = tuneGainTo;
                     }
                 }
 
@@ -225,6 +272,18 @@ public class SlotData
                 }
                 // 注：抽签阶段已排除原道具（excludeSkill）。若改装/词条又把它转回原道具，
                 // 说明这是玩家自己的词条/改装结果，按原样下发，不做二次重抽。
+
+                // 2026-12-24 正式版：把真正命中的改装 ID 写进 type=1/2 的 data2 高16位。
+                // 官服第二轮抓包：+4 type2 原6→最终18，data2 = 06 00 50 CC（低16原道具保留）。
+                // 不再限定 6→18；任何 TuneEffectKind.Gain 命中且最终结果仍是词条目标，都用
+                // 实际 GroupId*100+Level 生成。仅命中但目标被后续过滤改掉的，不写标记。
+                byte[] responseData2 = data2;
+                if (tuneConverted && tuneGainHit != null && tuneGainTo > 0 && skill == tuneGainTo
+                    && TuneWireCompat.TryGetTuneId(tuneGainHit, out ushort gainTuneId))
+                {
+                    responseData2 = TuneWireCompat.BuildGainResponseData2(data2, gainTuneId);
+                    Log.Info($"[TuneCompat] {Parent.Client.Nickname} Gain type={type} group={tuneGainHit.GroupId} level={tuneGainHit.Level} tuneId={gainTuneId} skill={skill} data2={Convert.ToHexString(data2)}->{Convert.ToHexString(responseData2)}");
+                }
                 using (OutPacket oPacket = new OutPacket("GameSlotPacket"))
                 {
                     oPacket.WriteInt(id);
@@ -238,7 +297,7 @@ public class SlotData
                     oPacket.WriteFloat(z);
                     oPacket.WriteShort(skill);
                     oPacket.WriteByte(skill == 15 ? (byte)5 : (byte)1);   // 夺旗连发导弹(15)：官服给 5 发
-                    oPacket.WriteBytes(data2);
+                    oPacket.WriteBytes(responseData2);
                     oPacket.WriteByte(2);
                     oPacket.WriteShort(skill);
                     oPacket.WriteBytes(data3);
@@ -322,7 +381,23 @@ public class SlotData
                     if (KartTuneTable.TryRoll(tuneOnUse, skill, TuneEffectKind.FiringGain, false, out TuneEffect onUseHit, out short onUseTo)
                         && onUseTo != skill)
                     {
-                        AddItemSkill(roomId, id, Parent, onUseTo);
+                        // 2026-12-24 正式版：额外发放的 type=10 按实际命中的 GroupId/Level 写 tuneId。
+                        // 官服第二轮 +3 的 token=87CB（52103）；上一轮 +5 是 89CB（52105）。
+                        // 该奖励直接下发，不再套一层 Gain（官服两次抓包的额外包结果都是6）。
+                        if (TuneWireCompat.TryGetTuneId(onUseHit, out ushort onUseTuneId))
+                        {
+                            using (OutPacket tuneGrant = new OutPacket("GameSlotPacket"))
+                            {
+                                TuneWireCompat.WriteFiringGainGrant(tuneGrant, id, onUseTo, onUseTuneId);
+                                Parent.Client.Send(tuneGrant);
+                                BroadCast(roomId, id, Parent.Client.Nickname, onUseTo);
+                            }
+                            Log.Info($"[TuneCompat] {Parent.Client.Nickname} FiringGain group={onUseHit.GroupId} level={onUseHit.Level} tuneId={onUseTuneId} skill={onUseTo}");
+                        }
+                        else
+                        {
+                            AddItemSkill(roomId, id, Parent, onUseTo, applyTuneGainOnAcquire: false);
+                        }
                     }
 
                     Log.Debug($"GameSlotPacket, Mapping. Skill = {skill}");
@@ -376,7 +451,16 @@ public class SlotData
                 if (KartTuneTable.TryRoll(tuneFired, skill, TuneEffectKind.FiredGain, false, out TuneEffect firedHit, out short firedTo)
                     && firedTo != skill)
                 {
-                    AttackedSkill(roomId, id, Parent, type, uni, firedTo);
+                    // 2026-12-24 正式版：官服第二轮受飞碟→盾牌+5 是 type=11、偏移13..14=CD C8。
+                    // 将实际命中的 tuneId 填进 AttackedSkill 原先为空的 WriteShort 占位。
+                    if (TuneWireCompat.TryGetTuneId(firedHit, out ushort firedTuneId))
+                    {
+                        AttackedSkill(roomId, id, Parent, type, uni, firedTo, tuneId: firedTuneId);
+                    }
+                    else
+                    {
+                        AttackedSkill(roomId, id, Parent, type, uni, firedTo);
+                    }
                 }
 
                 Log.Debug($"GameSlotPacket, Attacked. Skill = {skill}");
@@ -404,8 +488,8 @@ public class SlotData
     }
 
     /// <summary>
-    /// 12 代车改装的「获得即转换」：对**所有获得途径**统一套一次。
-    /// （开箱/更换由主分支处理，词条奖励、被击奖励、其它改装奖励都走这里）
+    /// 仅保留给显式要求再次转换的调用方；正式版起默认不再对固有/额外奖励调用。
+    /// 开箱/换卡抽到的源道具在主分支直接处理 Gain 改装。
     /// </summary>
     private static short ApplyTuneGainOnAcquire(string nickname, short item, string source)
     {
@@ -422,7 +506,7 @@ public class SlotData
         return item;
     }
 
-    public static void AddItemSkill(int roomId, int id, SessionGroup Parent, short skill, byte probability = 100)
+    public static void AddItemSkill(int roomId, int id, SessionGroup Parent, short skill, byte probability = 100, bool applyTuneGainOnAcquire = false)
     {
         // 概率判断：不触发时直接返回，不发送数据包
         if (probability < 100 && _random.Next(100) >= probability)
@@ -434,8 +518,13 @@ public class SlotData
         // 额外获得的道具已经是词条的目标，不能再被别的词条二次改写（否则会"给 A 却拿到 B"）
         skill = GetItemSkill(Parent.Client.Nickname, skill, applySkillMap: false);
 
-        // 12 代车改装：改装对「所有获得途径」生效，额外发放的道具也要走一遍「获得即转换」
-        skill = ApplyTuneGainOnAcquire(Parent.Client.Nickname, skill, "额外获得");
+        // 2026-12-24 正式版：额外奖励默认不再走 Gain 连锁。
+        // 官服磁铁FiringGain给的都是加速器6；车辆固有/客户端词条的 OnUse、OnAttacked 奖励
+        // 同样直接作为最终道具，只有开箱/换卡抽到的源道具才进入 Gain 改装。
+        if (applyTuneGainOnAcquire)
+        {
+            skill = ApplyTuneGainOnAcquire(Parent.Client.Nickname, skill, "额外获得");
+        }
 
         // 稀有道具名额（天使/锁/闪电）每局合计最多 2 个
         if (ItemRule.IsRare(skill))
@@ -465,7 +554,7 @@ public class SlotData
         }
     }
 
-    public static void AttackedSkill(int roomId, int id, SessionGroup Parent, byte type, byte uni, short skill, byte probability = 100)
+    public static void AttackedSkill(int roomId, int id, SessionGroup Parent, byte type, byte uni, short skill, byte probability = 100, ushort tuneId = 0, bool applyTuneGainOnAcquire = false)
     {
         // 概率判断：不触发时直接返回，不发送数据包
         if (probability < 100 && _random.Next(100) >= probability)
@@ -477,8 +566,13 @@ public class SlotData
         // 额外获得的道具已经是词条的目标，不能再被别的词条二次改写（否则会"给 A 却拿到 B"）
         skill = GetItemSkill(Parent.Client.Nickname, skill, applySkillMap: false);
 
-        // 12 代车改装：改装对「所有获得途径」生效，被攻击获得的道具也走一遍「获得即转换」
-        skill = ApplyTuneGainOnAcquire(Parent.Client.Nickname, skill, "被击中获得");
+        // 2026-12-24 正式版：海豚迅固有“被水苍蝇/水炸弹攻击获得加速器”直接给6。
+        // 官服 type=11 回复均为 skill=6、tuneId=0000；不再把固有奖励或FiredGain奖励
+        // 送进 ApplyTuneGainOnAcquire 做第二次改装（否则6会被改成18或24）。
+        if (applyTuneGainOnAcquire)
+        {
+            skill = ApplyTuneGainOnAcquire(Parent.Client.Nickname, skill, "被击中获得");
+        }
 
         // 稀有道具名额（天使/锁/闪电）每局合计最多 2 个
         if (ItemRule.IsRare(skill))
@@ -493,18 +587,13 @@ public class SlotData
 
         using (OutPacket oPacket = new OutPacket("GameSlotPacket"))
         {
-            oPacket.WriteInt(id);
-            oPacket.WriteUInt();
-            oPacket.WriteByte(type);
-            oPacket.WriteByte(uni);
-            oPacket.WriteShort(skill);
-            oPacket.WriteByte(1);
-            oPacket.WriteShort();
-            oPacket.WriteByte(2);
-            oPacket.WriteShort(skill);
-            oPacket.WriteBytes(new byte[5]);
+            TuneWireCompat.WriteFiredGainReply(oPacket, id, type, uni, skill, tuneId);
             Parent.Client.Send(oPacket);
             BroadCast(roomId, id, Parent.Client.Nickname, skill);
+        }
+        if (tuneId != 0)
+        {
+            Log.Info($"[TuneCompat] {Parent.Client.Nickname} FiredGain group={tuneId / 100} level={tuneId % 100} tuneId={tuneId} skill={skill} uni={uni}");
         }
     }
 
