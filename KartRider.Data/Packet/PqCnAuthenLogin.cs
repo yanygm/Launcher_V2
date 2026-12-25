@@ -83,6 +83,7 @@ namespace KartRider.Packet
             string clientId = ClientManager.GetClientId(clientEndPoint);
             uint userNo = ClientManager.GetUserNO(packet.Nickname);
             if (!session.BindUserNo(userNo)) return true;
+            if (dupOldGroup == null) ChannelTransfers.Cancel(userNo);
             session.Client.Nickname = packet.Nickname;
             if (dupOldGroup != null)
             {

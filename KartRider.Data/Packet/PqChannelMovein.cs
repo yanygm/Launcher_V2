@@ -32,9 +32,16 @@ namespace KartRider.Packet
 
         protected override bool Handle(SessionGroup Parent, InPacket iPacket)
         {
+            if (iPacket.Available < 8) { Parent.Client.Disconnect(); return true; }
             uint UserNO = iPacket.ReadUInt();
-            // 与 PrChannelSwitch 的两个 16 位字段对齐，附加值不能写入玩家频道。
-            int channelId = iPacket.Available >= 4 ? ChannelWire.FromMoveIn(iPacket.ReadUInt()).Channel : -1;
+            var target = ChannelWire.FromMoveIn(iPacket.ReadUInt());
+            if (!ChannelTransfers.AuthorizeMoveIn(Parent, UserNO, target))
+            {
+                Log.Warn($"[ChannelMoveIn] 无有效的频道切换记录 UserNo={UserNO} channel={target.Channel} extra={target.Extra}");
+                Parent.Client.Disconnect();
+                return true;
+            }
+            int channelId = target.Channel;
 
             // 换频道 = 新连接 + 用 UserNO 重新握手。这里若查不到昵称，绝不能"静默 return"：
             // 不回包会让客户端一直等，表现为整个游戏卡死。优先用账号级映射，

@@ -132,28 +132,6 @@ namespace KartRider
 
                     global::KartRider.Packet.BuiltInPacketRegistry.RegisterAll();
 
-                    if (LanIpGetter.IsIPv6(ProfileService.SettingConfig.ServerIP))
-                    {
-                        // IPv6 远程服务器模式：仅启动端口转发（客户端 → IPv6 服务器）
-                        // 不启动 RouterListener，避免端口冲突（SocketError 10048）
-                        TinyMapper.ClientStart();
-                    }
-                    else
-                    {
-                        try
-                        {
-                            RouterListener.Start();
-                        }
-                        catch (System.Net.Sockets.SocketException)
-                        {
-                            LauncherSystem.MessageBoxType2();
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Debug($"启动路由器监听失败: {ex.Message}");
-                        }
-                    }
-
                     PatchManager.StartUpdateAsync(RootDirectory).Wait();
 
                     Metrics.StartSampler();
@@ -179,6 +157,39 @@ namespace KartRider
                     {
                         // 初始化ModManager
                         ModManager.Initialize(FileName.appDir);
+                    }
+
+                    // 可选的必需插件清单：部署要求未满足时不打开游戏端口。
+                    foreach (var name in (Environment.GetEnvironmentVariable("LAUNCHER_REQUIRED_MODS") ?? "")
+                        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        if (ModManager.GetMod(name) == null)
+                        {
+                            Log.Warn($"必需 Mod 未加载：{name}，取消启动");
+                            return;
+                        }
+                    }
+
+                    if (LanIpGetter.IsIPv6(ProfileService.SettingConfig.ServerIP))
+                    {
+                        // IPv6 远程服务器模式：仅启动端口转发（客户端 → IPv6 服务器）
+                        // 不启动 RouterListener，避免端口冲突（SocketError 10048）
+                        TinyMapper.ClientStart();
+                    }
+                    else
+                    {
+                        try
+                        {
+                            RouterListener.Start();
+                        }
+                        catch (System.Net.Sockets.SocketException)
+                        {
+                            LauncherSystem.MessageBoxType2();
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Debug($"启动路由器监听失败: {ex.Message}");
+                        }
                     }
 
                     Application.EnableVisualStyles();

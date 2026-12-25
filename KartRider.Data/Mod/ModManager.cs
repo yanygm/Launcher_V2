@@ -53,7 +53,6 @@ public static class ModManager
 
     public static void LoadMods(string modPath)
     {
-        if (File.Exists(Path.Combine(modPath, "AuthBackend.dll"))) GameSessionGate.Required = true;
         string[] modDllFiles = Directory.GetFiles(modPath, "*.dll");
         foreach (string file in modDllFiles)
         {
