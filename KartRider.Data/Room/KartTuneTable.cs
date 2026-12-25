@@ -43,8 +43,7 @@ public sealed class TuneEffect
     public string GameType = string.Empty;
     /// <summary>
     /// true = 只在「开箱获得」这一条通道生效。
-    /// 老 enchant（1xx）的描述都是"在道具箱中获得X时…"，所以只认吃箱子；
-    /// 12 代车（5xx）不区分获得途径，这里是 false。
+    /// 2026-12-25 V1抓包确认老 enchant（1xx）的 Gain 也支持 type=2，当前 Gain 均为 false。
     /// </summary>
     public bool BoxOnly;
     public List<TunePair> Pairs = new();
@@ -144,8 +143,9 @@ public static class KartTuneTable
                     Prob = prob,
                     GameType = gameType,
                     Pairs = BuildPairs(kind, group, tags),
-                    // 老 enchant 的「获得即转换」按客户端描述只认道具箱；12 代车不区分途径
-                    BoxOnly = isOld && kind == TuneEffectKind.Gain
+                    // 2026-12-25 V1 官服抓包：老 enchant 111 +2 的黄金导弹在 type=1(开箱)
+                    // 和 type=2(转换卡)各出现两次，data2高16都是11102。老 enchant 的 Gain 同样不区分途径。
+                    BoxOnly = false
                 };
                 // 521（12 代车）/ 108（老 enchant）都是「用磁铁获得加速器」：
                 // 客户端 firing 只写了主源 5（磁铁），但技能描述是"使用[磁铁]，[黄金磁铁]时"，
