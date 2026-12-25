@@ -67,6 +67,7 @@ namespace KartRider.Packet
                     fallback.WriteUShort((ushort)(channel < 0 ? 0 : channel));
                     fallback.WriteUShort(0);
                     fallback.WriteEndPoint(GetServerEndPoint(Parent));
+                    GameSessionGate.RecordSwitch(Parent, new ChannelWire(channel, 0));
                     Parent.Client.Send(fallback);
                 }
                 return true;
@@ -81,7 +82,9 @@ namespace KartRider.Packet
             {
                 oPacket.WriteInt(0);
                 oPacket.WriteShort(channel);
-                oPacket.WriteShort(iPacket.ReadShort());
+                ushort extra = iPacket.ReadUShort();
+                oPacket.WriteUShort(extra);
+                GameSessionGate.RecordSwitch(Parent, ChannelWire.FromSwitch(rawChannel, extra));
                 oPacket.WriteEndPoint(serverIPEndPoint);
                 Parent.Client.Send(oPacket);
             }

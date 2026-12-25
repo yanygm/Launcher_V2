@@ -123,6 +123,7 @@ namespace KartRider
                 iPacket.Position = 0;
                 uint hash = iPacket.ReadUInt();
                 var packetEmu = (PacketName)hash;
+                if (GameSessionGate.Handle(Parent, packetEmu, iPacket)) return;
                 if (Parent.UserNo != 0 && !ReferenceEquals(ClientManager.GetParent(Parent.UserNo), Parent)
                     && packetEmu != PacketName.PqLogin && packetEmu != PacketName.PqChannelMovein
                     && packetEmu != PacketName.PqCnAuthenLogin)
