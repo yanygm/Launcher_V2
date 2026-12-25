@@ -159,17 +159,6 @@ namespace KartRider
                         ModManager.Initialize(FileName.appDir);
                     }
 
-                    // 可选的必需插件清单：部署要求未满足时不打开游戏端口。
-                    foreach (var name in (Environment.GetEnvironmentVariable("LAUNCHER_REQUIRED_MODS") ?? "")
-                        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    {
-                        if (ModManager.GetMod(name) == null)
-                        {
-                            Log.Warn($"必需 Mod 未加载：{name}，取消启动");
-                            return;
-                        }
-                    }
-
                     if (LanIpGetter.IsIPv6(ProfileService.SettingConfig.ServerIP))
                     {
                         // IPv6 远程服务器模式：仅启动端口转发（客户端 → IPv6 服务器）
