@@ -294,9 +294,9 @@ namespace KartRider
                 }
                 else if (Item.itemCatId == 62 && Item.itemId == 1)
                 {
-                    var TcCashConfig = ProfileService.GetProfileConfig(Nickname);
-                    TcCashConfig.Rider.TcCash = (uint)Math.Min((long)TcCashConfig.Rider.TcCash + Item.itemCount, uint.MaxValue);
-                    ProfileService.Save(Nickname, TcCashConfig);
+                    var CashConfig = ProfileService.GetProfileConfig(Nickname);
+                    CashConfig.Rider.Cash = (uint)Math.Min((long)CashConfig.Rider.Cash + Item.itemCount, uint.MaxValue);
+                    ProfileService.Save(Nickname, CashConfig);
                 }
                 else if (Item.itemCatId == 3)
                 {
