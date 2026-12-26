@@ -422,8 +422,8 @@ public class PatchManager
 
         // 使用 WebRequest 替代 HttpClient，避免同步上下文问题
         var request = (HttpWebRequest)WebRequest.Create(url);
-        request.Timeout = 600000; // 10分钟
-        request.ReadWriteTimeout = 600000;
+        request.Timeout = 30000; // 连接建立超时
+        request.ReadWriteTimeout = Timeout.Infinite;
         request.KeepAlive = true;
 
         using var response = (HttpWebResponse)await request.GetResponseAsync();

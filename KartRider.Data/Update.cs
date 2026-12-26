@@ -16,8 +16,13 @@ namespace KartRider
 {
     class Update
     {
-        private const string DownloadRoot = "https://yanygm.github.io/Launcher_V2/";
+        private static readonly Uri[] DownloadRoots =
+        [
+            new("https://yanygm.github.io/Launcher_V2/"),
+            new("https://kart.myany.uk/")
+        ];
         private const string DownloadName = "Launcher.exe";
+        private const int MirrorProbeTimeoutSeconds = 8;
         private const string StagedFile = "Launcher.new.exe";
         private const string WorkerFile = "LauncherUpdater.exe";
         private const string BackupFile = "Launcher.previous.exe";
@@ -42,16 +47,18 @@ namespace KartRider
                 if (TryResumeUpdate(executable, updateRoot))
                     return true;
 
-                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                using var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+                Uri downloadRoot = await SelectDownloadRootAsync(client);
+                string md5 = await ReadDigestAsync(client, downloadRoot, DownloadName + ".md5", 32);
                 client.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true };
-                string md5 = await ReadDigestAsync(client, DownloadName + ".md5", 32);
                 if (HashFile(executable, md5: true) == md5)
                 {
                     Log.Info("当前启动器已是最新版本。");
                     return false;
                 }
 
-                string sha256 = await ReadDigestAsync(client, DownloadName + ".sha256?v=" + md5, 64);
+                string sha256 = await ReadDigestAsync(
+                    client, downloadRoot, DownloadName + ".sha256?v=" + md5, 64);
                 if (!silent && MessageBox.Show(
                     "发现新版本，是否立即更新？\n\n下载校验通过后，启动器将关闭并自动重新打开。",
                     "发现新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
@@ -61,7 +68,7 @@ namespace KartRider
                 staging = Path.Combine(updateRoot, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(staging);
                 string candidate = Path.Combine(staging, StagedFile);
-                await DownloadLauncherAsync(client, candidate, sha256);
+                await DownloadLauncherAsync(client, downloadRoot, candidate, sha256);
 
                 if (HashFile(candidate, md5: true) != md5 || HashFile(candidate) != sha256)
                     throw new IOException("下载文件与 web 分支公布的校验值不一致，请稍后重试。");
@@ -148,12 +155,14 @@ namespace KartRider
                 current.StartTime.ToUniversalTime().Ticks.ToString());
         }
 
-        private static async Task DownloadLauncherAsync(HttpClient client, string path, string sha256)
+        private static async Task DownloadLauncherAsync(HttpClient client, Uri downloadRoot, string path, string sha256)
         {
             const double bytesPerMb = 1024 * 1024;
             Console.WriteLine("[Launcher 更新] 开始下载...");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            using var response = await client.GetAsync(DownloadRoot + DownloadName + "?v=" + sha256,
+            // 不设整体下载时限；低速连接只要持续有数据就继续等待。
+            // 若网络长期完全无数据，单次读取超时后由外层重试重新开始。
+            using var timeout = new CancellationTokenSource();
+            using var response = await client.GetAsync(new Uri(downloadRoot, DownloadName + "?v=" + sha256),
                 HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             response.EnsureSuccessStatusCode();
             using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
@@ -296,9 +305,69 @@ namespace KartRider
             }
         }
 
-        private static async Task<string> ReadDigestAsync(HttpClient client, string path, int length)
+        private static async Task<Uri> SelectDownloadRootAsync(HttpClient client)
         {
-            string value = (await client.GetStringAsync(DownloadRoot + path)).Trim();
+            using var probeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(MirrorProbeTimeoutSeconds));
+            MirrorProbeResult[] results = await Task.WhenAll(
+                DownloadRoots.Select(root => ProbeMirrorAsync(client, root, probeTimeout.Token)));
+            MirrorProbeResult selected = results
+                .Where(result => result.IsValid)
+                .OrderByDescending(result => result.BytesPerSecond)
+                .FirstOrDefault();
+            if (selected != null)
+                return selected.Root;
+
+            throw new IOException("所有启动器更新镜像均不可用。");
+        }
+
+        private sealed record MirrorProbeResult(Uri Root, bool IsValid, double BytesPerSecond);
+
+        private static async Task<MirrorProbeResult> ProbeMirrorAsync(
+            HttpClient client, Uri root, CancellationToken cancellationToken)
+        {
+            try
+            {
+                string value = await ReadDigestAsync(
+                    client, root, DownloadName + ".md5", 32, cancellationToken);
+                if (!IsHexDigest(value, 32))
+                    return new MirrorProbeResult(root, false, 0);
+
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get, new Uri(root, DownloadName));
+                request.Headers.Range = new RangeHeaderValue(0, 256 * 1024 - 1);
+                var timer = Stopwatch.StartNew();
+                using var response = await client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                byte[] buffer = new byte[64 * 1024];
+                int bytes = 0;
+                while (bytes < 256 * 1024)
+                {
+                    int count = await stream.ReadAsync(
+                        buffer.AsMemory(0, Math.Min(buffer.Length, 256 * 1024 - bytes)),
+                        cancellationToken);
+                    if (count == 0)
+                        break;
+                    bytes += count;
+                }
+
+                double seconds = Math.Max(timer.Elapsed.TotalSeconds, 0.001);
+                return new MirrorProbeResult(root, bytes > 0, bytes / seconds);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException)
+            {
+                Log.Warn($"启动器更新镜像不可用：{root}（{ex.Message}）");
+                return new MirrorProbeResult(root, false, 0);
+            }
+        }
+
+        private static async Task<string> ReadDigestAsync(
+            HttpClient client, Uri root, string path, int length, CancellationToken cancellationToken = default)
+        {
+            using var response = await client.GetAsync(new Uri(root, path), cancellationToken);
+            response.EnsureSuccessStatusCode();
+            string value = (await response.Content.ReadAsStringAsync(cancellationToken)).Trim();
             if (!IsHexDigest(value, length))
                 throw new IOException("web 分支返回的启动器校验值无效。");
             return value.ToUpperInvariant();
