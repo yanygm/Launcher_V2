@@ -20,6 +20,10 @@ internal static class RhoPacker
         if (args == null || args.Length == 0)
             return;
 
+        // 仅拖放工具使用 UTF-8，避免 Windows OEM 代码页把韩文等输出为问号。
+        try { Console.OutputEncoding = new UTF8Encoding(false); }
+        catch (IOException ex) { Log.Info("无法切换 UTF-8 输出：" + ex.Message); }
+
         int success = 0;
         int failed = 0;
         foreach (string arg in args)
@@ -122,7 +126,7 @@ internal static class RhoPacker
         // 固定顺序，保证同一目录反复打包结果一致
         entries.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
 
-        // 完全按目录内容重新打包，不读取同目录下的旧包
+        // 只依靠目录里的资源和确定性算法重新生成结构，不读取旧包或辅助填充文件。
         LpkV4.Encode(outputPath, entries);
         Log.Info($"[打包] {fullDir} → {outputPath}");
         Log.Info($"       共写入 {entries.Count} 个文件");

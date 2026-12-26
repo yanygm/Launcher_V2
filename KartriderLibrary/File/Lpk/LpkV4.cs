@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Ionic.Zlib;
@@ -30,11 +31,11 @@ namespace KartLibrary.File.Lpk
         public uint Csize;
         public string Md5;           // 32 字符小写十六进制
         public byte[] Md5Raw;        // 解码时保留的原始 16 字节摘要（避免 Extract 反复解析十六进制）
-        public uint TagLow;          // 原生打包器写入的 8 字节 tag（算法未知，不参与解密）
-        public uint TagHigh;
+        public uint TagLow;          // 当前写入器对原始资源计算的 Adler0，TagHigh 对应存储数据
+        public uint TagHigh;            // 当前实现对实际存储字节计算 Adler0，显式模板按记录复用
         public uint Csum;            // 记录校验值
-        public uint Extra;           // 未使用（已观察到的文件均为 0）
-        public uint Sections;        // 分段列表数量（已观察到的文件均为 0）
+        public uint Extra;           // 348 包中恒为零，非零含义未确定；写入器固定写零
+        public uint Sections;        // 样本中恒为零；读取器拒绝未验证的非零分段结构
     }
 
     /// <summary>
@@ -52,6 +53,7 @@ namespace KartLibrary.File.Lpk
         public byte[] Mark = Array.Empty<byte>();  // [h, h + 5) 的原始字节
         public byte[] Mid = Array.Empty<byte>();   // [h + 5, headerEnd) 的原始字节
         public byte[] FileTail = Array.Empty<byte>(); // 数据区之后的尾部补齐字节
+        public byte[] DataGap = Array.Empty<byte>(); // 仅供显式模板接口复用；拖放封包不依赖它
         public List<LpkRecord> Records = new List<LpkRecord>();
         public int ReusedCount;                    // 打包时复用了原包密文的记录数（统计用）
     }
@@ -73,6 +75,9 @@ namespace KartLibrary.File.Lpk
     public static class LpkV4
     {
         public const string DEFAULT_MIXING = "NhucnUGGZIHvxdga";
+
+        // 路径不允许用替换字符吞掉损坏的 UTF-16 码元。
+        private static readonly UnicodeEncoding PathEncoding = new UnicodeEncoding(false, false, true);
 
         // 32 字节掩码常量
         private static readonly byte[] MASK =
@@ -234,7 +239,14 @@ namespace KartLibrary.File.Lpk
                 int byteCount = charCount * 2;
                 if (_stringBuffer.Length < byteCount) _stringBuffer = new byte[byteCount];
                 ReadInto(_stringBuffer, 0, byteCount);
-                return Encoding.Unicode.GetString(_stringBuffer, 0, byteCount);
+                try
+                {
+                    return PathEncoding.GetString(_stringBuffer, 0, byteCount);
+                }
+                catch (DecoderFallbackException ex)
+                {
+                    throw new LpkException("Invalid UTF-16LE path in record table: " + ex.Message);
+                }
             }
 
             public uint U32()
@@ -483,7 +495,7 @@ namespace KartLibrary.File.Lpk
         private static byte[] ComputeExtractKey(LpkRecord record, int[] digits)
         {
             byte[] md5 = record.Md5Raw ?? FromHex(record.Md5);
-            byte[] pathUtf16 = Encoding.Unicode.GetBytes(record.Path);
+            byte[] pathUtf16 = PathEncoding.GetBytes(record.Path);
             ushort[] units = new ushort[pathUtf16.Length / 2];
             Buffer.BlockCopy(pathUtf16, 0, units, 0, pathUtf16.Length);
 
@@ -587,8 +599,8 @@ namespace KartLibrary.File.Lpk
         /// 记录表与头部按原生读取顺序分块做 ChaCha20 加密，数据区各文件按 1024 字节对齐。
         /// </summary>
         /// <param name="metadata">
-        /// 可选。原包的头部信息。提供时会沿用原包的头部校验值、记录顺序、每记录 tag 与压缩决策，
-        /// 使“解包 → 修改 → 打包”的结果与原包保持一致（这些值无法从数据重新计算）。
+        /// 可选的显式模板元数据。普通目录封包不传此参数，不会读取同目录的旧包。提供模板时，
+        /// 未修改资源可复用原密文、原字段和填充字节。
         /// </param>
         /// <param name="mixing">
         /// 可选。整包的格式串（默认 <see cref="DEFAULT_MIXING"/>）。为空时依次取
@@ -625,24 +637,39 @@ namespace KartLibrary.File.Lpk
                 metadata.ReusedCount = 0;
                 foreach (LpkRecord record in metadata.Records)
                     metaRecords[record.Path] = record;
-                if (metaRecords.Count > 0)
-                    entries = ReorderByMetadata(entries, metadata);
+                // 先检查所有输入路径，再重排，防止同名项被字典静默覆盖。
             }
 
             // 记录表长度只取决于路径，先算出来以确定数据区起点
             long tableLength = 0;
+            var normalizedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < entries.Count; i++)
             {
                 LpkEntry entry = entries[i];
                 if (entry == null || string.IsNullOrEmpty(entry.Path))
                     throw new LpkException("记录路径不能为空");
-                int plen = Encoding.Unicode.GetByteCount(entry.Path) / 2;
+                if (entry.Path.IndexOfAny(new[] { '\0', '\\', ':', '*', '?', '\"', '<', '>', '|' }) >= 0
+                    || entry.Path.StartsWith('/') || entry.Path.Split('/').Any(part => part == "" || part == "." || part == ".."))
+                    throw new LpkException("记录路径含非法字符或路径段：" + entry.Path);
+                int plen;
+                try
+                {
+                    plen = PathEncoding.GetByteCount(entry.Path) / 2;
+                }
+                catch (EncoderFallbackException ex)
+                {
+                    throw new LpkException($"记录 {i + 1} 的路径含非法 UTF-16 码元，位置 {ex.Index}");
+                }
                 if (plen <= 0 || plen > 4096)
                     throw new LpkException("记录路径长度非法: " + entry.Path);
+                if (!normalizedPaths.Add(entry.Path.Normalize(NormalizationForm.FormC)))
+                    throw new LpkException("记录路径在 Unicode 归一化或大小写折叠后冲突：" + entry.Path);
                 tableLength += 4 + (long)plen * 2 + 4 * 7 + 16 + 8;
             }
 
             int h = nameSum % 312 + 30;
+            if (metaRecords.Count > 0)
+                entries = ReorderByMetadata(entries, metadata);
             int rawLength = metadata != null && metadata.RawLength > 0 ? metadata.RawLength : HEAD_RAW_LENGTH;
             int headerEnd = h + 5 + 2 * rawLength;
             long tableStart = headerEnd + 8 + ((nameSum * 3) % 212) + 64;
@@ -692,6 +719,14 @@ namespace KartLibrary.File.Lpk
                 fs.Write(mid, 0, mid.Length);
                 long headerStart = fs.Position;               // == headerEnd
                 long gapLength = tableStart - headerStart;
+                // 包头前缀、64 字节头块之后的间隙、表后间隙连续取值；数据块各自从 0 开始。
+                int headerGap = checked((int)gapLength - 64);
+                int tableGap = (int)(dataBegin - tablePaddedEnd);
+                int tableOffset = head.Length + headerGap;
+                byte[] gapBytes = BuildRegion(null, Math.Max(1024, tableOffset + tableGap), new FillRandom(nameSum), null);
+                if (metadata != null)
+                    Array.Copy(metadata.DataGap, gapBytes, Math.Min(metadata.DataGap.Length, gapBytes.Length));
+                head.CopyTo(gapBytes, 0);
                 if (template != null && headerStart + gapLength <= template.Length)
                 {
                     // 头部加密块 + 对齐区：直接沿用原包字节（对齐区是随机填充，无法重算）
@@ -700,28 +735,18 @@ namespace KartLibrary.File.Lpk
                 }
                 else
                 {
-                    WriteJunk(fs, gapLength, junk);
+                    fs.Seek(headerStart + 64, SeekOrigin.Begin); // 头块稍后回填
+                    fs.Write(gapBytes, head.Length, headerGap);
                 }
 
-                // 2) 数据区基础层：从记录表末尾开始整体复制原包字节，保留表后对齐填充与
-                //    文件之间的填充字节，随后每个文件的密文会覆盖到对应位置
-                //    （未改动文件因此与原包逐字节一致）。
-                if (template != null && template.Length > tablePaddedEnd)
-                {
-                    long remain = template.Length - tablePaddedEnd;
-                    byte[] buffer = new byte[1 << 20];
-                    template.Seek(tablePaddedEnd, SeekOrigin.Begin);
-                    fs.Seek(tablePaddedEnd, SeekOrigin.Begin);
-                    while (remain > 0)
-                    {
-                        int want = (int)Math.Min(buffer.Length, remain);
-                        int got = template.Read(buffer, 0, want);
-                        if (got <= 0)
-                            break;
-                        fs.Write(buffer, 0, got);
-                        remain -= got;
-                    }
-                }
+                // 2) 同包内每个数据间隙都从同一缓冲区的第 0 字节开始取值。
+                // 新包或原样本未覆盖的后缀使用确定性填充，不重复短包头。
+                fs.Seek(tablePaddedEnd, SeekOrigin.Begin);
+                if (template != null && metadata.DataBegin == dataBegin && tableGap > 0
+                    && metadata.Records.Sum(r => 56L + 2L * r.Path.Length) == tableLength)
+                    fs.Write(ReadBytes(template, tablePaddedEnd, tableGap));
+                else
+                    fs.Write(gapBytes, tableOffset, tableGap);
 
                 // 3) 数据区：逐个文件写入（每个文件按 1024 字节块对齐）
                 for (int i = 0; i < entries.Count; i++)
@@ -788,6 +813,8 @@ namespace KartLibrary.File.Lpk
 
                     dataEnd = dataBegin + (long)record.Blocks * 1024 + record.Csize;
                     blocks = (blocks * 1024 + record.Csize + 1023) / 1024;
+                    int pad = (int)(dataBegin + blocks * 1024 - dataEnd);
+                    fs.Write(gapBytes, 0, pad);
                 }
 
                 // 4) 回填头部加密块
@@ -828,12 +855,13 @@ namespace KartLibrary.File.Lpk
                 }
 
                 var tablePlain = new List<byte>((int)tableLength + 64);
+                // 分块长度固定，补齐至 64 字节；尾部内容不等同于资源字节。
                 var readSizes = new List<int>(records.Count * 12);
                 for (int i = 0; i < records.Count; i++)
                 {
                     LpkRecord record = records[i];
                     byte[] digest = FromHex(record.Md5);
-                    byte[] pathBytes = Encoding.Unicode.GetBytes(record.Path);
+                    byte[] pathBytes = PathEncoding.GetBytes(record.Path);
 
                     AppendU32(tablePlain, (uint)(pathBytes.Length / 2));
                     readSizes.Add(4);
@@ -858,7 +886,7 @@ namespace KartLibrary.File.Lpk
                     tablePlain.AddRange(digest);
                     readSizes.Add(16);
 
-                    // 原生打包器的 8 字节 tag 算法未知（不参与解密）：有原包信息时沿用，否则生成稳定的伪随机值
+                    // 写入先前计算或从未修改记录复用的双 32 位标签。
                     tablePlain.AddRange(tagList[i]);
                     readSizes.Add(4);
                     readSizes.Add(4);
@@ -887,24 +915,8 @@ namespace KartLibrary.File.Lpk
                     }
                 }
 
-                // 6) 尾部补齐到相对数据区起点的 1024 字节边界（与原包一致），补齐内容取头部字节
-                long fileLength = dataBegin + ((dataEnd - dataBegin + 1023) / 1024) * 1024;
-                if (fileLength > dataEnd)
-                {
-                    byte[] tail = new byte[fileLength - dataEnd];
-                    if (metadata != null && metadata.FileTail.Length == tail.Length)
-                    {
-                        Array.Copy(metadata.FileTail, tail, tail.Length);
-                    }
-                    else
-                    {
-                        for (int i = 0; i < tail.Length; i++)
-                            tail[i] = head[i % head.Length];
-                    }
-                    fs.Seek(dataEnd, SeekOrigin.Begin);
-                    fs.Write(tail, 0, tail.Length);
-                }
-                fs.SetLength(fileLength);
+                // 最后一个数据块已经按与中间块相同的规则补齐。
+                fs.SetLength(dataBegin + blocks * 1024);
             }
 
             // 先释放原包句柄，再覆盖目标文件（Windows 不允许覆盖仍被打开的文件）
@@ -1011,8 +1023,24 @@ namespace KartLibrary.File.Lpk
             if (fileLength > dataEnd && fileLength - dataEnd < 1024 * 1024)
                 fileTail = ReadBytes(fs, dataEnd, (int)(fileLength - dataEnd));
 
+            // 只读取最长的实际间隙，不把资源内容当成填充。尾部也参与候选。
+            long gapStart = dataEnd;
+            int gapSize = fileTail.Length < 1024 ? fileTail.Length : 0;
+            long next = dataEnd;
+            foreach (var r in index.Records.OrderByDescending(r => r.Blocks))
+            {
+                long begin = index.DataBegin + (long)r.Blocks * 1024;
+                long end = begin + r.Csize;
+                if (next - end > gapSize && next - end < 1024)
+                {
+                    gapStart = end;
+                    gapSize = (int)(next - end);
+                }
+                next = begin;
+            }
             return new LpkMetadata
             {
+                DataGap = gapSize > 0 ? ReadBytes(fs, gapStart, gapSize) : Array.Empty<byte>(),
                 HeaderChecksum = index.HeaderChecksum,
                 RawLength = (int)rawLength,
                 DataBegin = index.DataBegin,
@@ -1229,21 +1257,8 @@ namespace KartLibrary.File.Lpk
             buffer.Add((byte)(value >> 24));
         }
 
-        private static void WriteJunk(Stream stream, long count, FillRandom random)
-        {
-            byte[] buffer = new byte[4096];
-            while (count > 0)
-            {
-                int size = (int)Math.Min(buffer.Length, count);
-                for (int i = 0; i < size; i++)
-                    buffer[i] = random.NextByte();
-                stream.Write(buffer, 0, size);
-                count -= size;
-            }
-        }
-
         /// <summary>
-        /// 确定性的填充字节生成器（原生文件里这些区域为未初始化内存，内容不影响读取）。
+        /// 独立封包的确定性替代生成器；样本可证明填充的复用位置，不能证明官方生成算法。
         /// </summary>
         private sealed class FillRandom
         {
