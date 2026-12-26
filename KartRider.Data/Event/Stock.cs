@@ -262,6 +262,7 @@ namespace KartRider
                 {
                     existingItem.itemCount = (ushort)Math.Min(existingItem.itemCount + (int)Item.itemCount, ushort.MaxValue);
                     File.WriteAllText(filename.NewItem_LoadFile, JsonHelper.Serialize(newitem));
+                    CreditItemCurrency(Nickname, Item);
                     return;
                 }
             }
@@ -286,19 +287,7 @@ namespace KartRider
                     endTime = Item.expireDay == 0 ? DateTime.MinValue : DateTime.Now.AddDays(Item.expireDay)
                 });
 
-                if (Item.itemCatId == 56 && Item.itemId == 1)
-                {
-                    var KoinConfig = ProfileService.GetProfileConfig(Nickname);
-                    KoinConfig.Rider.Koin = (uint)Math.Min((long)(KoinConfig.Rider.Koin + Item.itemCount), uint.MaxValue);
-                    ProfileService.Save(Nickname, KoinConfig);
-                }
-                else if (Item.itemCatId == 62 && Item.itemId == 1)
-                {
-                    var CashConfig = ProfileService.GetProfileConfig(Nickname);
-                    CashConfig.Rider.Cash = (uint)Math.Min((long)CashConfig.Rider.Cash + Item.itemCount, uint.MaxValue);
-                    ProfileService.Save(Nickname, CashConfig);
-                }
-                else if (Item.itemCatId == 3)
+                if (Item.itemCatId == 3)
                 {
                     byte Grade = Kart.kartName.GetValueOrDefault(Item.itemId)?.grade ?? 0;
                     var kart = new KartSpec();
@@ -321,6 +310,26 @@ namespace KartRider
                 }
             }
             File.WriteAllText(filename.NewItem_LoadFile, JsonHelper.Serialize(newitem));
+            CreditItemCurrency(Nickname, Item);
+        }
+
+        private static void CreditItemCurrency(string Nickname, item Item)
+        {
+            if (Item.itemId != 1 || (Item.itemCatId != 56 && Item.itemCatId != 62))
+            {
+                return;
+            }
+
+            var config = ProfileService.GetProfileConfig(Nickname);
+            if (Item.itemCatId == 56)
+            {
+                config.Rider.Koin = (uint)Math.Min((long)config.Rider.Koin + Item.itemCount, uint.MaxValue);
+            }
+            else
+            {
+                config.Rider.Cash = (uint)Math.Min((long)config.Rider.Cash + Item.itemCount, uint.MaxValue);
+            }
+            ProfileService.Save(Nickname, config);
         }
 
         public static void DelNewKart(string Nickname, ushort ItemID, ushort SN)
