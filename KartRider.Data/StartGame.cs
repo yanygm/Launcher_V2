@@ -39,6 +39,18 @@ class StartGame
             CompileTime = CompileTime.Time,
         };
 
+        string passport;
+        try
+        {
+            passport = Base64Helper.Encode(ModManager.BuildLaunchParameters(packet));
+        }
+        catch (Exception ex)
+        {
+            // 不记录可能包含敏感启动参数的异常内容。
+            Log.Warn($"生成启动参数失败，已取消启动: {ex.GetType().Name}");
+            return;
+        }
+
         try
         {
             RestorePinFile();
@@ -109,7 +121,6 @@ class StartGame
         Process process = null;
         try
         {
-            string passport = Base64Helper.Encode(JsonHelper.Serialize(packet));
             ProcessStartInfo startInfo = new ProcessStartInfo("KartRider.exe", $"TGC -region:3 -passport:{passport}")
             {
                 WorkingDirectory = Path.GetFullPath(kartRiderDirectory),

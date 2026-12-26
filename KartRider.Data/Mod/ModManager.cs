@@ -396,5 +396,19 @@ public static class ModManager
 
     public static IMod GetMod(string modName) => ModList.FirstOrDefault(mod => mod.Instance.Name == modName)?.Instance;
 
+    internal static string BuildLaunchParameters(DataPacket packet)
+    {
+        string? result = null;
+        foreach (var provider in GetAllMods().OfType<ILaunchParameterProvider>().ToArray())
+        {
+            var json = provider.GetLaunchParameters(packet.ClientVersion);
+            if (json == null) continue;
+            if (result != null || string.IsNullOrWhiteSpace(json))
+                throw new InvalidOperationException("启动参数提供程序冲突或返回空内容");
+            result = json;
+        }
+        return result ?? JsonHelper.Serialize(packet);
+    }
+
     public static IEnumerable<IMod> GetAllMods() => ModList.Select(m => m.Instance);
 }
