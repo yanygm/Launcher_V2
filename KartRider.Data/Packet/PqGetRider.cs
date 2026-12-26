@@ -29,6 +29,20 @@ namespace KartRider.Packet
         {
             // IDA: PqGetRider = ushort
             if (inPacket.Available >= 2) inPacket.ReadUShort();
+            // 进入角色时先同步赛事通知。这里只发送空通知，排位奖励由登录结算处理。
+            foreach (string name in new[] { "PrSeasonGrandprixRewardPacket", "PrSeasonTierMatchingRewardPacket",
+                "PrSeasonVersusModeRewardPacket", "PrSimGameRankRewardPacket" })
+            {
+                using var reward = new OutPacket(name);
+                reward.WriteInt(0);
+                session.Client.Send(reward);
+            }
+            using (var reward = new OutPacket("PrCompetitiveRewardPacket"))
+            {
+                // 无通知样本为 18 个零字节，不能用个人排名的 FF 段位填充。
+                reward.WriteBytes(new byte[18]);
+                session.Client.Send(reward);
+            }
             NewRider.LoadItemData(session, session.Client.Nickname);
             return true;
         }

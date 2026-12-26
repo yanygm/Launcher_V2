@@ -66,8 +66,20 @@ namespace RiderData
                 oPacket.WriteString(riderDataConfig.Rider.Card);
                 oPacket.WriteUInt(riderDataConfig.Rider.Lucci);
                 oPacket.WriteUInt(riderDataConfig.Rider.RP);
-                oPacket.WriteBytes(new byte[94]);
-                oPacket.WriteUInt(0);
+
+                // 偏移从 RP 之后算起。固定区 90 字节，未确认含义的角色属性暂填零。
+                oPacket.WriteBytes(new byte[40]);
+                oPacket.WriteUInt(0);             // +40
+                oPacket.WriteBytes(new byte[12]);
+                oPacket.WriteUInt(0);             // +56
+                oPacket.WriteUInt(0);             // +60
+                oPacket.WriteBytes(new byte[5]);
+                oPacket.WriteBytes(new byte[6]);  // +69：同一角色不同登录也会变化
+                oPacket.WriteBytes(new byte[10]);
+                oPacket.WriteFloat(100.0f);       // +85：抓包均为 00 00 C8 42
+                oPacket.WriteByte(0);             // +89
+                oPacket.WriteInt(0);              // +90：不附带可选区块
+                oPacket.WriteInt(0);              // 末尾列表为空，抓包中每条 19 字节
                 Parent.Client.Send(oPacket);
             }
         }

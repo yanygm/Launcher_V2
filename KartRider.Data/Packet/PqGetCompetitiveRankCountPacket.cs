@@ -16,8 +16,9 @@ namespace KartRider.Packet
             int count = CompetitiveRanking.VisibleStandings(DateTime.Now, scope)
                 .Count(player => player.Nickname.Contains(nickname, StringComparison.OrdinalIgnoreCase));
             using var packet = new OutPacket("PrGetCompetitiveRankCountPacket");
-            packet.WriteInt(count);
-            packet.WriteByte(scope);
+            // 满 100 条时客户端收到 99，单条搜索结果仍为 1。
+            packet.WriteInt(Math.Min(count, CompetitiveRanking.VisibleRanks - 1));
+            packet.WriteByte(1);
             session.Client.Send(packet);
             return true;
         }

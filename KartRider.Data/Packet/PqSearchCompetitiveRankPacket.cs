@@ -36,17 +36,19 @@ namespace KartRider.Packet
                 .Skip(page * limit).Take(limit).ToArray();
             using (OutPacket outPacket = new OutPacket("PrSearchCompetitiveRankPacket"))
             {
-                outPacket.WriteByte(scope);
+                // 两种榜单的成功回包首尾均为 01，不回显查询范围。
+                outPacket.WriteByte(1);
                 outPacket.WriteInt(rows.Length);
                 foreach (var player in rows)
                 {
+                    outPacket.WriteUInt(player.UserNo);
                     outPacket.WriteString(player.Nickname);
                     outPacket.WriteUInt(player.Point);
                     outPacket.WriteInt(player.Rank);
-                    outPacket.WriteUInt(player.UserNo);
+                    outPacket.WriteFloat(player.Percent);
                     outPacket.WriteByte(player.Grade);
                 }
-                outPacket.WriteByte(scope);
+                outPacket.WriteByte(1);
                 session.Client.Send(outPacket);
             }
             return true;

@@ -59,8 +59,10 @@ namespace KartRider.Packet
                 StartTimeAttack_RandomTrackGameType, StartTimeAttack_Track);
             session.QuestTimeAttackTrack = attackConfig.Rider.Track;
             session.TimeAttackDuel = null;
-            // 客户端的竞争排位开跑使用 AttackType=1，付费字段是另一项。
-            session.CompetitiveAttempt = !isDuel && attackConfig.Rider.AttackType == 1
+            // 三次排位开跑的包体偏移 28/29 均为 00 01。保留旧版 01 00。
+            bool competitiveMode = attackConfig.Rider.AttackType == 1
+                || (attackConfig.Rider.AttackType == 0 && StartTimeAttack_TimaAttackMpdeType == 1);
+            session.CompetitiveAttempt = !isDuel && competitiveMode
                 && StartTimeAttack_Track == attackConfig.Rider.Track
                 ? CompetitiveRanking.Start(DateTime.Now, attackConfig.Rider.Track, attackConfig.Rider.SpeedType,
                     attackConfig.Rider.GameType, Kart_id) : null;

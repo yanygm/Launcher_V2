@@ -30,8 +30,10 @@ namespace KartRider.Packet
             var now = DateTime.Now;
             var season = CompetitiveRanking.Current(now);
             var player = CompetitiveRanking.Standings(season).Find(row => row.UserNo == session.UserNo);
-            int[] weeks = season == null ? Array.Empty<int>() : season.Tracks.Keys
-                .Where(week => week <= CompetitiveRanking.Week(season, now)).OrderBy(week => week).ToArray();
+            // 周榜允许只跑部分赛道，不能用是否进入赛季榜判断周成绩。
+            var weeks = season == null ? Array.Empty<int>() : CompetitiveRanking.Records(session.UserNo, season)
+                .Select(row => row.Week).Distinct().Where(week => week <= CompetitiveRanking.Week(season, now))
+                .OrderBy(week => week).ToArray();
             using (OutPacket outPacket = new OutPacket("PrGetCompetitiveRankInfo"))
             {
                 outPacket.WriteByte(1);

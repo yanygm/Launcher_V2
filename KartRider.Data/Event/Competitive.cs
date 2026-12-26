@@ -18,6 +18,7 @@ namespace KartRider
         public string Season { get; set; }
         public int Week { get; set; }
         public DateTime FinishDate { get; set; }
+        public DateTime BestAt { get; set; }
         public int DailyFinishes { get; set; }
         public uint Track { get; set; }
         public ushort Kart { get; set; }
@@ -130,7 +131,7 @@ namespace KartRider
                     || (old.Point == score.TotalScore && old.Time <= time)) ? old : new CompetitiveData
                 {
                     Season = attempt.Season, Week = attempt.Week, Track = attempt.Track, Kart = attempt.Kart,
-                    Time = time, Booster = booster, BoosterPoint = score.BoostScore, Crash = crash,
+                    Time = time, BestAt = DateTime.Now, Booster = booster, BoosterPoint = score.BoostScore, Crash = crash,
                     CrashPoint = score.CrashScore, Point = score.TotalScore
                 };
                 var today = DateTime.Today;
@@ -186,21 +187,29 @@ namespace KartRider
                 var grades = TimeAttack.timeAttackCompetitiveData.Descendants("grade")
                     .Select(row => (Rank: (int?)row.Attribute("rank"), Percent: (int?)row.Attribute("percent"),
                         Grade: (int?)row.Attribute("grade"))).ToArray();
+                // 同分共享名次和段位；时间与用户编号只决定同分组内的显示顺序。
+                int rank = 0;
                 return ranked.Select((player, index) =>
                 {
-                    int rank = index + 1;
+                    if (index == 0 || ranked[index - 1].Points != player.Points)
+                        rank = index + 1;
                     int grade = grades.FirstOrDefault(row => row.Rank >= rank
                         || (row.Percent is int limit && rank * 10000L <= limit * (long)ranked.Count)).Grade ?? byte.MaxValue;
                     return new Standing(player.UserNo, player.Nickname, rank, (uint)Math.Min(player.Points, uint.MaxValue),
-                        (byte)grade, rank * 100f / ranked.Count);
+                        (byte)grade, (rank * 10000L / ranked.Count) / 100f);
                 }).ToList();
             }
         }
 
         internal static List<Standing> VisibleStandings(DateTime now, byte scope) =>
             Current(now) is { } season
-                ? Standings(season, scope == 1 ? Week(season, now) : 0).Take(VisibleRanks).ToList()
+                ? Standings(season, scope == 0 ? Week(season, now) : 0).Take(VisibleRanks).ToList()
                 : new();
+
+        internal static IEnumerable<Season> HistoricalSeasons(DateTime now) => Seasons()
+            .Where(s => now - s.End >= TimeSpan.FromSeconds(1) && byte.TryParse(s.Chapter, out _)
+                && byte.TryParse(s.Number, out _))
+            .OrderByDescending(s => s.Start).DistinctBy(s => (s.Chapter, s.Number));
 
         internal static void WriteStanding(OutPacket packet, Standing player)
         {
@@ -254,22 +263,29 @@ namespace KartRider
         {
             var records = Records(session.UserNo, season, week);
             using var packet = new OutPacket("PrGetCompetitiveSlotInfo");
+            WriteSlots(packet, records);
+            session.Client.Send(packet);
+        }
+
+        internal static void WriteSlots(OutPacket packet, List<CompetitiveData> records)
+        {
             packet.WriteInt(records.Count);
-            foreach (var row in records)
+            foreach (var row in records.OrderBy(record => record.Track))
             {
                 packet.WriteUInt(row.Track);
                 packet.WriteUInt(row.Track);
                 packet.WriteUShort(row.Kart);
                 packet.WriteUInt(row.Time);
-                packet.WriteUInt(uint.MaxValue);
+                // 时间分相对基准分的有符号差值，不含驾驶奖励。
+                packet.WriteInt((int)((long)row.Point - row.BoosterPoint - row.CrashPoint - 10000));
                 packet.WriteShort(row.Booster);
                 packet.WriteUInt(row.BoosterPoint);
                 packet.WriteShort(row.Crash);
                 packet.WriteUInt(row.CrashPoint);
                 packet.WriteUInt(row.Point);
-                packet.WriteInt(0);
+                if (row.BestAt == default) packet.WriteInt(0);
+                else packet.WriteDateTime(row.BestAt);
             }
-            session.Client.Send(packet);
         }
     }
 
